@@ -218,7 +218,7 @@ const tauriConf = JSON.parse(read("src-tauri/tauri.conf.json"));
 assert.match(pkg.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/, "应用版本格式合法");
 assert.equal(tauriConf.version, pkg.version, "tauri.conf.json 与 package.json 版本必须一致");
 assert.match(manifest.version, /^\d+\.\d+\.\d+$/, "扩展版本号合法");
-pass(`版本号一致（应用 ${pkg.version} / 扩展 2.2.2）`);
+pass(`版本号一致（应用 ${pkg.version} / 扩展 ${manifest.version}）`);
 
 console.log(
   `\nPASS 抖音免 Cookie 直链解析契约：${passed} 组断言全部通过（移动端接口 + Media→Http 转换 + B 档删除 + 跨层判定一致 + 凭证边界 + 版本纪律）`

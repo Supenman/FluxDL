@@ -164,12 +164,18 @@ async fn do_update(bin_path: &str) -> UpdateResult {
 /// 运行 `yt-dlp --version`，捕获 stdout 里的版本号。
 fn current_version(bin_path: &str) -> Option<String> {
     use std::process::Command;
-    let out = Command::new(bin_path)
-        .arg("--version")
+    let mut cmd = Command::new(bin_path);
+    cmd.arg("--version")
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }

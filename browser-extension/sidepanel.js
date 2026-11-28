@@ -75,7 +75,27 @@
     selAllBtn.textContent = vis.length > 0 && n === vis.length ? "全不选" : "全选";
   }
 
+  function updateCatCounts() {
+    const minPx = Number(minEl.value) || 0;
+    const base = allImages.filter((item) => {
+      if (item.broken) return false;
+      const edge = Math.max(item.width || 0, item.height || 0);
+      return !(minPx > 0 && edge > 0 && edge < minPx);
+    });
+    const counts = { all: base.length, main: 0, sku: 0, detail: 0, review: 0 };
+    for (const it of base) {
+      const c = it.category || "other";
+      if (counts[c] !== undefined) counts[c] += 1;
+    }
+    const labels = { all: "全部", main: "主图", sku: "SKU", detail: "详情", review: "评论" };
+    catsEl.querySelectorAll(".cat-pill[data-cat]").forEach((btn) => {
+      const k = btn.getAttribute("data-cat");
+      btn.textContent = counts[k] > 0 ? `${labels[k]} ${counts[k]}` : labels[k];
+    });
+  }
+
   function render() {
+    updateCatCounts();
     const vis = visibleImages();
     syncButtons(vis);
     gridEl.textContent = "";
@@ -142,6 +162,13 @@
             item.width = img.naturalWidth;
             item.height = img.naturalHeight;
             dimEl.textContent = `${item.width}×${item.height}`;
+          }
+          const minPx = Number(minEl.value) || 0;
+          if (minPx > 0 && Math.max(item.width, item.height) < minPx) {
+            selected.delete(item.url);
+            card.remove();
+            updateCatCounts();
+            syncButtons(visibleImages());
           }
         }
       });

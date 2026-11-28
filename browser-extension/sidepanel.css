@@ -53,6 +53,12 @@ html, body {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
+}
+
+.sp-brand > div {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .sp-brand h1 {

@@ -1419,8 +1419,67 @@ fn start_clipboard_watcher(app: AppHandle, enabled: Arc<AtomicBool>) {
     });
 }
 
+/// 启动时把主窗口定位到主显示器工作区右下角（紧贴系统任务栏上方）。
+fn place_window_bottom_right(window: &tauri::WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let work = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let Ok(outer) = window.outer_size() else {
+        return;
+    };
+    let margin_right = (8.0 * scale).round() as i32;
+    let x = work.position.x + (work.size.width as i32) - (outer.width as i32) - margin_right;
+    let y = work.position.y + (work.size.height as i32) - (outer.height as i32);
+    let _ = window.set_position(tauri::PhysicalPosition::new(
+        x.max(work.position.x),
+        y.max(work.position.y),
+    ));
+}
+
+/// 拖动主窗口靠近屏幕底部任务栏上方（约 24px 吸附带）时，自动将底边吸附到任务栏上沿。
+fn snap_window_to_taskbar_top(
+    window: &tauri::Window,
+    pos: &tauri::PhysicalPosition<i32>,
+    snapping: &AtomicBool,
+) {
+    if window.label() != "main" || window.is_maximized().unwrap_or(false) {
+        return;
+    }
+    if snapping.load(Ordering::Relaxed) {
+        return;
+    }
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let work = monitor.work_area();
+    let Ok(outer) = window.outer_size() else {
+        return;
+    };
+    let snap_px = (24.0 * monitor.scale_factor()).round() as i32;
+    let target_y = work.position.y + (work.size.height as i32) - (outer.height as i32);
+    if (pos.y - target_y).abs() <= snap_px && pos.y != target_y {
+        snapping.store(true, Ordering::Relaxed);
+        let _ = window.set_position(tauri::PhysicalPosition::new(pos.x, target_y));
+        snapping.store(false, Ordering::Relaxed);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let bottom_snapping = Arc::new(AtomicBool::new(false));
+    let snap_flag = bottom_snapping.clone();
     tauri::Builder::default()
         // macOS 用 LaunchAgent（比 AppleScript 稳定）；args 传 None，
         // 自启时就是一次普通的冷启动，不需要额外命令行参数。
@@ -1499,6 +1558,7 @@ pub fn run() {
             build_tray(app.handle())?;
 
             if let Some(window) = app.get_webview_window("main") {
+                place_window_bottom_right(&window);
                 let _ = window.show();
             }
 
@@ -1508,14 +1568,18 @@ pub fn run() {
             appversion::mark_healthy(app.handle());
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(move |window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 let app = window.app_handle();
                 if app.state::<AppState>().engine.options().close_to_tray {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
+            WindowEvent::Moved(pos) => {
+                snap_window_to_taskbar_top(window, pos, &snap_flag);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_tasks,

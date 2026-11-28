@@ -140,6 +140,6 @@ assert.match(manifest.version, /^\d+\.\d+\.\d+$/, "扩展版本号合法");
 const cargoVer = cargoSrc.match(/^version = "([^"]+)"/m);
 assert.ok(cargoVer, "engine Cargo.toml 缺 version 字段");
 assert.equal(cargoVer[1], pkg.version, "engine crate 版本与应用版本必须一致");
-pass(`版本号一致（应用 ${pkg.version} / 扩展 2.2.2）`);
+pass(`版本号一致（应用 ${pkg.version} / 扩展 ${manifest.version}）`);
 
 console.log(`\n引擎可靠性契约：${passed} 组断言全部通过 ✅\n`);

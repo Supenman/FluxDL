@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { useStore } from "../store";
 import { Logo } from "./Logo";
 import {
@@ -8,13 +9,29 @@ import {
   Moon,
   Monitor,
 } from "lucide-react";
-import { isTauri, windowControls } from "../lib/backend";
+import { backend, isTauri, windowControls } from "../lib/backend";
 import pkg from "../../package.json";
 
 export function Titlebar() {
   const theme = useStore((s) => s.theme);
   const setTheme = useStore((s) => s.setTheme);
   const pushToast = useStore((s) => s.pushToast);
+  const [appVersion, setAppVersion] = useState<string>(pkg.version);
+
+  useEffect(() => {
+    let alive = true;
+    backend
+      .appVersionInfo()
+      .then((info) => {
+        if (alive && info?.appVersion) {
+          setAppVersion(info.appVersion.replace(/^v/i, ""));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const cycleTheme = () => {
     setTheme(theme === "dark" ? "light" : theme === "light" ? "system" : "dark");
@@ -38,7 +55,7 @@ export function Titlebar() {
       <div className="titlebar-brand" data-tauri-drag-region>
         <Logo size={19} />
         <span className="brand-name">FluxDL</span>
-        <span className="brand-version">{pkg.version}</span>
+        <span className="brand-version">{appVersion}</span>
         {isTauri ? (
           <span className="engine-chip">
             <span className="live-dot" />

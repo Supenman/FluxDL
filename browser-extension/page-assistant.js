@@ -101,39 +101,49 @@
     await new Promise((r) => setTimeout(r, 120));
   }
 
-  // 电商智能区块识别（主图 / SKU 规格图 / 详情页 / 评论图），纯 DOM 启发式 + 主流电商精准选择器
+  // 过滤电商常见的 1px 占位图与微小装饰图标
+  const JUNK_IMG_RE = /(?:spaceball\.gif|tps-2-2\.png|tps-32-32\.png|blank\.gif|1x1\.gif|spacer\.gif)/i;
+
+  // 电商智能区块识别（主图 / SKU 规格图 / 详情页 / 评论图），全量大小写不敏感 (`i`)
   const EC_SELECTORS = {
     review: [
-      "[class*='rate']", "[class*='Rate']", "[class*='comment']", "[class*='Comment']",
-      "[class*='review']", "[class*='Review']", "[id*='comment']", "[id*='review']",
-      "[data-hook*='review']", ".cr-lightbox-image-thumbnail", ".buyer-pic",
+      "[class*='rate' i]", "[class*='comment' i]", "[class*='review' i]",
+      "[id*='comment' i]", "[id*='review' i]", "[data-hook*='review' i]",
+      ".cr-lightbox-image-thumbnail", ".buyer-pic",
     ].join(","),
     sku: [
-      ".J_TSaleProp", "[class*='skuItem']", "[class*='SkuItem']", "[class*='sku-item']",
-      "[class*='valueItem']", "[class*='SkuPanel']", "[class*='sku-']", "#choose-attrs",
-      "#variation_color_name", ".sku-property-image", "[class*='swatch']", "[class*='prop-item']",
+      ".J_TSaleProp", "#choose-attrs", "#variation_color_name", ".specifications-panel-content",
+      ".sku-property-image", ".pc-sku-wrapper", "#skuPreview", "#skuSelection",
+      "[class*='skuItem' i]", "[class*='sku-item' i]", "[class*='valueItem' i]",
+      "[class*='skuPanel' i]", "[class*='sku-' i]", "[class*='swatch' i]", "[class*='prop-item' i]",
+    ].join(","),
+    main: [
+      "#J_UlThumb", ".tb-booth", "#dt-tab", "#spec-list", "#spec-n1", "#altImages",
+      "#imgTagWrapperId", "#main-image-container", "#imageBlock",
+      ".detail-gallery-img", ".img-list-wrapper", ".od-gallery-img", ".v-image-cover",
+      ".image-carousel-content",
+      "[class*='picGallery' i]", "[class*='thumbnailPic' i]", "[class*='thumbnails' i]",
+      "[class*='mainPic' i]", "[class*='main-img' i]", "[class*='gallery-img' i]",
+      "[class*='product-gallery' i]", "[class*='carousel' i]", "[class*='swiper' i]",
     ].join(","),
     detail: [
       "#description", "#J_DivItemDesc", "#detailContentContainer", "#J-detail-content",
-      "#aplus", "#productDescription", "[class*='desc-']", "[class*='Desc']",
-      "[class*='detail-content']", "[class*='RichText']", "[class*='detailImg']",
-      "[class*='product-detail']", "[class*='goods-detail']", "[class*='graphic-detail']",
-    ].join(","),
-    main: [
-      "#J_UlThumb", ".tb-booth", "#spec-list", "#spec-n1", "#altImages", "#imgTagWrapperId",
-      ".detail-gallery-img", ".img-list-wrapper", "[class*='PicGallery']", "[class*='MainPic']",
-      "[class*='mainPic']", "[class*='main-img']", "[class*='gallery-img']", "[class*='product-gallery']",
-      "[class*='carousel']", "[class*='swiper']",
+      "#detail-main", "#sx-product-detail", "#aplus", "#productDescription",
+      ".desc-root", ".descV8-singleImage-image",
+      "[class*='desc-' i]", "[class*='descRoot' i]", "[class*='descV' i]", "[class*='richtext' i]",
+      "[class*='detail-content' i]", "[class*='detailImg' i]", "[class*='detail-img' i]",
+      "[class*='goods-detail' i]", "[class*='graphic-detail' i]",
     ].join(","),
   };
 
   function classifyImageCategory(el) {
     if (!el || !(el instanceof Element)) return "other";
     try {
+      // 优先匹配具体内层区块（评论 / SKU / 主图），最后再匹配较宽泛的详情区，避免外层容器吞掉主图
       if (el.closest(EC_SELECTORS.review)) return "review";
       if (el.closest(EC_SELECTORS.sku)) return "sku";
-      if (el.closest(EC_SELECTORS.detail)) return "detail";
       if (el.closest(EC_SELECTORS.main)) return "main";
+      if (el.closest(EC_SELECTORS.detail)) return "detail";
     } catch {
       // ignore selector error
     }
@@ -150,7 +160,7 @@
     const seen = new Map();
     const record = (rawUrl, previewUrl, width, height, sourceType, category) => {
       const abs = toAbsUrl(rawUrl, true);
-      if (!abs) return;
+      if (!abs || JUNK_IMG_RE.test(abs)) return;
       const isData = abs.startsWith("data:");
       const up = isData ? { url: abs, upgraded: false, rule: null } : upgrade(abs);
       const key = up.url;
@@ -264,7 +274,7 @@
       if (scriptBudget >= 40) break;
       const txt = sc.textContent || "";
       if (txt.length < 40 || txt.length > 600000) continue;
-      if (!/(?:auctionImages|imageList|galleryImages|mainImgs|picUrls|hiRes|skuImages)/i.test(txt)) continue;
+      if (!/(?:auctionImages|imageList|galleryImages|mainImgs|picUrls|hiRes|skuImages|skuBase|picGallery)/i.test(txt)) continue;
       scriptBudget += 1;
       let jm;
       jsonKeyRe.lastIndex = 0;

@@ -96,7 +96,7 @@ async fn probe(
                 _ = tokio::time::sleep(Duration::from_millis(500 * (1u64 << attempt))) => {}
             }
         }
-        let req = apply_headers(client.get(&entry.current_url()), entry).header(RANGE, "bytes=0-0");
+        let req = apply_headers(client.get(entry.current_url()), entry).header(RANGE, "bytes=0-0");
         let resp = tokio::select! {
             _ = token.cancelled() => return Err(EngineError::Paused),
             r = tokio::time::timeout(Duration::from_secs(25), req.send()) => match r {
@@ -244,7 +244,7 @@ async fn overlap_confirms_resume(
     }
 
     // 向服务器请求同一区间的字节。
-    let req = apply_headers(client.get(&entry.current_url()), entry).header(RANGE, format!("bytes={start}-{end}"));
+    let req = apply_headers(client.get(entry.current_url()), entry).header(RANGE, format!("bytes={start}-{end}"));
     let resp = tokio::select! {
         _ = token.cancelled() => return Err(EngineError::Paused),
         r = tokio::time::timeout(Duration::from_secs(20), req.send()) => match r {
@@ -499,7 +499,7 @@ pub async fn run(
         engine.emit_task(entry).await;
         engine.emit_log(&entry.id, "传输完成，正在校验磁盘文件完整性…".to_string());
         // 阶段一 #4：先做服务器真实性校验（若有 Repr-Digest），再做写盘回读校验。
-        ensure_server_integrity(&entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
+        ensure_server_integrity(entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
         // 不可续传的单流同样做写后回读校验，校验通过才落成最终文件。
         finalize_verified(&entry, &file, &part_path, &save_path, &[digest]).await?;
         let mut view = entry.view.lock().await;
@@ -562,11 +562,13 @@ pub async fn run(
                     Some(Ok(Err(err))) => {
                         first_error = Some(err);
                         set.abort_all();
+                        while set.join_next().await.is_some() {}
                         break;
                     }
                     Some(Err(join_err)) => {
                         first_error = Some(EngineError::message(format!("下载线程异常：{join_err}")));
                         set.abort_all();
+                        while set.join_next().await.is_some() {}
                         break;
                     }
                     None => {}
@@ -630,7 +632,7 @@ pub async fn run(
     }
     engine.emit_task(entry).await;
     engine.emit_log(&entry.id, "传输完成，正在校验磁盘文件完整性…".to_string());
-    ensure_server_integrity(&entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
+    ensure_server_integrity(entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
     finalize_verified(&entry, &file, &part_path, &save_path, &digests).await?;
     let mut view = entry.view.lock().await;
     view.downloaded_bytes = total;
@@ -658,7 +660,7 @@ async fn segment_loop(
     // 它们在此前的运行里已校验过，或至少从未被本次响应体重新提供）。
     let digest_start = pos;
     let mut sink = util::DigestSink::new();
-    let mut last_error: Option<EngineError> = None;
+    let mut last_error: Option<EngineError>;
     // 慢连接判定：任务级或全局限速开启时吞吐低是人为的，绝不当成慢线路。
     let stall_enabled = entry.limiter.limit().is_none() && global.limit().is_none();
     let mut watch = util::StallWatch::new(0.0);
@@ -916,7 +918,7 @@ async fn sequential_stream(
         if token.is_cancelled() {
             return Err(EngineError::Paused);
         }
-        let req = apply_headers(client.get(&entry.current_url()), entry);
+        let req = apply_headers(client.get(entry.current_url()), entry);
         let resp = tokio::select! {
             _ = token.cancelled() => return Err(EngineError::Paused),
             r = tokio::time::timeout(Duration::from_secs(30), req.send()) => match r {

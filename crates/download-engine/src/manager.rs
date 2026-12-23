@@ -71,6 +71,7 @@ pub struct TaskEntry {
     pub wanted_pause: AtomicBool,
     pub finished: AtomicBool,
     pub(crate) sample: Mutex<Sample>,
+    pub(crate) stopped: Notify,
 }
 
 impl TaskEntry {
@@ -145,6 +146,7 @@ impl Engine {
                 wanted_pause: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 sample: Mutex::new(Sample::default()),
+                stopped: Notify::new(),
             });
             order.push(id.clone());
             map.insert(id, entry);
@@ -517,6 +519,7 @@ impl Engine {
             wanted_pause: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             sample: Mutex::new(Sample::default()),
+            stopped: Notify::new(),
         });
 
         self.tasks.write().insert(id.clone(), entry);
@@ -589,27 +592,39 @@ impl Engine {
         }
 
         // P1-6 修复：检查与置位（含状态位与 wanted_pause）必须在同一临界区。
-        // 统一锁顺序：先 cancel 后 view，与 pause() 保持一致避免死锁，
-        // 同时防止并发 pause() 穿插进来造成「token 已取消但状态卡在 Queued」。
+        // 统一锁顺序：先 cancel 后 view，与 pause() 保持一致避免死锁；
+        // 若旧 runner 已取消但尚未完全退出，先等待其落盘收尾，杜绝两个 runner 重叠写盘。
         let token = CancellationToken::new();
-        {
-            let mut cancel = entry.cancel.lock().await;
-            if cancel
-                .as_ref()
-                .map(|t| !t.is_cancelled())
-                .unwrap_or(false)
-            {
-                return;
+        loop {
+            let notified = entry.stopped.notified();
+            tokio::pin!(notified);
+            let should_wait = {
+                let mut cancel = entry.cancel.lock().await;
+                match cancel.as_ref() {
+                    Some(t) if !t.is_cancelled() => return,
+                    Some(_) => {
+                        notified.as_mut().enable();
+                        true
+                    }
+                    None => {
+                        let mut view = entry.view.lock().await;
+                        if view.status == TaskStatus::Completed || view.pending_approval {
+                            return;
+                        }
+                        *cancel = Some(token.clone());
+                        view.status = TaskStatus::Queued;
+                        view.error = None;
+                        entry.wanted_pause.store(false, Ordering::SeqCst);
+                        entry.finished.store(false, Ordering::SeqCst);
+                        false
+                    }
+                }
+            };
+            if should_wait {
+                let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
+            } else {
+                break;
             }
-            let mut view = entry.view.lock().await;
-            if view.status == TaskStatus::Completed || view.pending_approval {
-                return;
-            }
-            *cancel = Some(token.clone());
-            view.status = TaskStatus::Queued;
-            view.error = None;
-            entry.wanted_pause.store(false, Ordering::SeqCst);
-            entry.finished.store(false, Ordering::SeqCst);
         }
         {
             // 0.3.8：恢复要连平滑速度一起清零。只清 `at` 会让 EMA 继承暂停前的高速，
@@ -631,10 +646,13 @@ impl Engine {
             // 覆盖槽位，旧 runner 若无条件清空，会把新 runner 的 token 抹掉，导致
             // pause 只取消到部分连接、漏掉仍在下载的连接（p1_6 回归）。
             token.cancel();
-            let mut cancel = entry_ref.cancel.lock().await;
-            if cancel.as_ref() == Some(&token) {
-                *cancel = None;
+            {
+                let mut cancel = entry_ref.cancel.lock().await;
+                if cancel.as_ref() == Some(&token) {
+                    *cancel = None;
+                }
             }
+            entry_ref.stopped.notify_waiters();
         });
     }
 
@@ -723,19 +741,41 @@ impl Engine {
 
     pub async fn pause(&self, id: &str) {
         let Some(entry) = self.get(id) else { return };
-        {
+        let notified = entry.stopped.notified();
+        tokio::pin!(notified);
+        let had_runner = {
             // 与 spawn_runner() 保持相同锁顺序（先 cancel 后 view），避免竞态与死锁。
             let cancel = entry.cancel.lock().await;
             entry.wanted_pause.store(true, Ordering::SeqCst);
-            if let Some(token) = cancel.as_ref() {
+            let running = if let Some(token) = cancel.as_ref() {
+                notified.as_mut().enable();
                 token.cancel();
-            }
+                true
+            } else {
+                false
+            };
             let mut view = entry.view.lock().await;
-            if view.status.is_active() || view.status == TaskStatus::Queued {
-                view.status = TaskStatus::Paused;
-            }
             // B2：手动暂停视为取消定时，清掉计划时间。
             view.scheduled_at = None;
+            view.speed_bps = 0;
+            view.eta_seconds = None;
+            if !running && (view.status.is_active() || view.status == TaskStatus::Queued) {
+                view.status = TaskStatus::Paused;
+            }
+            running
+        };
+        if had_runner {
+            // 等待在途分段连接全部退出并写完最后一个 chunk，再将状态落为 Paused，
+            // 避免暂停后 downloaded_bytes 仍继续跳动或与紧随其后的 resume 撞写 part。
+            let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
+            let mut view = entry.view.lock().await;
+            if entry.wanted_pause.load(Ordering::SeqCst)
+                && (view.status.is_active() || view.status == TaskStatus::Queued)
+            {
+                view.status = TaskStatus::Paused;
+            }
+            view.downloaded_bytes = entry.downloaded.load(Ordering::Relaxed);
+            view.segments = entry.segments.lock().clone();
             view.speed_bps = 0;
             view.eta_seconds = None;
         }

@@ -263,7 +263,7 @@ pub async fn resolve_hub_url(
             let release_name = body
                 .get("tag_name")
                 .and_then(|v| v.as_str())
-                .or_else(|| tag.as_deref())
+                .or(tag.as_deref())
                 .unwrap_or("latest")
                 .to_string();
 

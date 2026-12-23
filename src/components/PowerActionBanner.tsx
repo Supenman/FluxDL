@@ -19,6 +19,7 @@ export function PowerActionBanner() {
   const pushToast = useStore((s) => s.pushToast);
 
   const prevActiveRef = useRef(0);
+  const prevCompletedRef = useRef(0);
   const [countdown, setCountdown] = useState<number | null>(null);
 
   const activeCount = tasks.filter(
@@ -27,13 +28,15 @@ export function PowerActionBanner() {
   const completedCount = tasks.filter((t) => t.status === "completed").length;
 
   useEffect(() => {
-    const prev = prevActiveRef.current;
+    const prevActive = prevActiveRef.current;
+    const prevCompleted = prevCompletedRef.current;
     prevActiveRef.current = activeCount;
+    prevCompletedRef.current = completedCount;
     if (powerAction === "none") {
       if (countdown !== null) setCountdown(null);
       return;
     }
-    if (prev > 0 && activeCount === 0 && completedCount > 0) {
+    if (prevActive > 0 && activeCount === 0 && completedCount > prevCompleted) {
       setCountdown(COUNTDOWN_SECS);
     } else if (activeCount > 0 && countdown !== null) {
       // 有新任务开始下载时自动中止倒计时

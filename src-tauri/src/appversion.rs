@@ -605,8 +605,19 @@ pub fn mark_healthy(app: &AppHandle) {
     let _ = write_state(&dir, &state);
 }
 
+fn is_safe_version_name(version: &str) -> bool {
+    !version.is_empty()
+        && !version.starts_with('.')
+        && !version.contains('/')
+        && !version.contains('\\')
+        && !version.contains("..")
+}
+
 #[tauri::command]
 pub fn activate_app_version(app: AppHandle, version: String) -> Result<String, String> {
+    if !is_safe_version_name(&version) {
+        return Err("无效的版本号".into());
+    }
     let current = app.package_info().version.to_string();
     if version == current {
         return Ok(format!("已经在使用 {version}"));
@@ -620,6 +631,9 @@ pub fn activate_app_version(app: AppHandle, version: String) -> Result<String, S
 
 #[tauri::command]
 pub fn delete_app_version(app: AppHandle, version: String) -> Result<String, String> {
+    if !is_safe_version_name(&version) {
+        return Err("无效的版本号".into());
+    }
     let dir = versions_root(&app);
     let current = app.package_info().version.to_string();
     if version == current {

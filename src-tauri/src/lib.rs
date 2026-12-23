@@ -176,7 +176,7 @@ async fn set_engine_options(
 ) -> Result<EngineOptions, String> {
     let mut options = options;
     options.max_active = options.max_active.clamp(1, 12);
-    options.connections = options.connections.clamp(1, 32);
+    options.connections = options.connections.clamp(0, 32);
     if options.save_dir.trim().is_empty() {
         return Err("默认保存目录不能为空".into());
     }
@@ -688,7 +688,7 @@ async fn extract_remote_zip_entries(
 #[tauri::command]
 fn toggle_drop_target(app: AppHandle) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window("drop-target") {
-        let _ = win.close();
+        let _ = win.destroy();
         return Ok(false);
     }
     tauri::WebviewWindowBuilder::new(
@@ -996,6 +996,10 @@ fn resolve_capture_subdir(base_dir: &str, raw: &str) -> Option<String> {
             continue;
         }
         let limited: String = trimmed.chars().take(60).collect();
+        let limited = limited.trim().trim_matches('.');
+        if limited.is_empty() || limited == "." || limited == ".." {
+            continue;
+        }
         out.push(limited);
         depth += 1;
     }
@@ -1014,13 +1018,17 @@ struct HttpRequest {
 }
 
 async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
+    const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
             break pos;
         }
-        let n = stream.read(&mut chunk).await.ok()?;
+        let n = tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk))
+            .await
+            .ok()?
+            .ok()?;
         if n == 0 {
             return None;
         }
@@ -1050,7 +1058,10 @@ async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
         .min(256 * 1024);
     let mut body = buf[head_end + 4..].to_vec();
     while body.len() < content_length {
-        let n = stream.read(&mut chunk).await.ok()?;
+        let n = tokio::time::timeout(READ_TIMEOUT, stream.read(&mut chunk))
+            .await
+            .ok()?
+            .ok()?;
         if n == 0 {
             break;
         }
@@ -1303,7 +1314,10 @@ fn start_capture_server(engine: Arc<Engine>) {
     tauri::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::bind(("127.0.0.1", CAPTURE_PORT)).await {
             Ok(listener) => listener,
-            Err(_) => return,
+            Err(err) => {
+                eprintln!("[fluxdl] 本地捕获服务绑定 127.0.0.1:{CAPTURE_PORT} 失败：{err}");
+                return;
+            }
         };
         loop {
             match listener.accept().await {
@@ -1570,10 +1584,12 @@ pub fn run() {
         })
         .on_window_event(move |window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
-                let app = window.app_handle();
-                if app.state::<AppState>().engine.options().close_to_tray {
-                    api.prevent_close();
-                    let _ = window.hide();
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    if app.state::<AppState>().engine.options().close_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
             }
             WindowEvent::Moved(pos) => {

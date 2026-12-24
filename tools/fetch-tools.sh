@@ -27,7 +27,20 @@ case "$(uname -s)" in
     echo "→ 下载 aria2c.exe（${ARIA2_VERSION}）"
     tmpzip="$(mktemp -d)/aria2.zip"
     curl -fL --retry 3 --retry-delay 2 --max-time 300 -o "$tmpzip" "$ARIA2_WIN_URL"
-    unzip -o -j "$tmpzip" '*/aria2c.exe' -d . >/dev/null
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -o -j "$tmpzip" '*/aria2c.exe' -d . >/dev/null
+    else
+      winzip="$(cygpath -w "$tmpzip" 2>/dev/null || echo "$tmpzip")"
+      python - "$winzip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    for info in zf.infolist():
+        if info.filename.endswith("/aria2c.exe") or info.filename == "aria2c.exe":
+            with zf.open(info) as src, open("aria2c.exe", "wb") as dst:
+                dst.write(src.read())
+            break
+PY
+    fi
     rm -rf "$(dirname "$tmpzip")"
     [[ -s aria2c.exe ]] || { echo "! aria2c.exe 解压失败"; exit 1; }
     echo "✓ Windows 工具就绪：yt-dlp.exe / ffmpeg.exe / aria2c.exe"

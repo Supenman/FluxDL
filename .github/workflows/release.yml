@@ -4,15 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       notes:
-        description: "Release notes (one bullet per line)"
+        description: "Manifest release notes (one bullet per line, used when building)"
+        required: false
+        default: ""
+      publish_run_id:
+        description: "Optional: existing build run ID whose fluxdl-release-windows artifact to verify and publish as a GitHub Release"
+        required: false
+        default: ""
+      release_body:
+        description: "Optional: Markdown body for the GitHub Release"
         required: false
         default: ""
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
 
 jobs:
   build-windows:
+    if: ${{ inputs.publish_run_id == '' }}
     name: Build Windows x64 installer and exe
     runs-on: windows-latest
     timeout-minutes: 30
@@ -106,3 +116,47 @@ jobs:
           name: fluxdl-release-windows
           path: release-out/
           retention-days: 7
+
+  publish-release:
+    if: ${{ inputs.publish_run_id != '' }}
+    name: Verify and publish GitHub Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download staged Windows release artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.publish_run_id }}
+        run: |
+          mkdir -p release-out
+          gh run download "$RUN_ID" -n fluxdl-release-windows -D release-out
+          ls -lh release-out
+
+      - name: Verify release consistency and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_BODY: ${{ inputs.release_body }}
+        run: |
+          VER="$(python3 -c 'import json; print(json.load(open("src-tauri/tauri.conf.json"))["version"])')"
+          TAG="v${VER}"
+          python3 tools/check-release.py --tag "$TAG" --artifacts release-out
+          BODY_FILE="$(mktemp)"
+          if [ -n "$RELEASE_BODY" ]; then
+            printf '%s\n' "$RELEASE_BODY" > "$BODY_FILE"
+          else
+            printf 'FluxDL %s 正式版\n' "$TAG" > "$BODY_FILE"
+          fi
+          gh release create "$TAG" \
+            --target "${{ github.ref_name }}" \
+            --latest \
+            --title "FluxDL ${TAG} 正式版" \
+            --notes-file "$BODY_FILE" \
+            "release-out/FluxDL-${VER}-Setup.exe" \
+            "release-out/fluxdl.exe" \
+            "release-out/fluxdl-extension.zip" \
+            "release-out/update-manifest.json" \
+            "release-out/SHA256SUMS.txt"

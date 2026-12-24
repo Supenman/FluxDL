@@ -49,7 +49,10 @@ jobs:
         shell: pwsh
         env:
           INPUT_NOTES: ${{ inputs.notes }}
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
+          $ErrorActionPreference = "Stop"
           $conf = Get-Content -Raw -Path src-tauri/tauri.conf.json | ConvertFrom-Json
           $ver = $conf.version
           $out = "release-out"
@@ -84,6 +87,7 @@ jobs:
             --extension-asset-name fluxdl-extension.zip `
             --out "$out/update-manifest.json" `
             --notes @noteArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Move-Item -Force "fluxdl-extension.zip" "$out/fluxdl-extension.zip"
 

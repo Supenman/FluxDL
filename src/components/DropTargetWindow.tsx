@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Download, Check } from "lucide-react";
 import { backend } from "../lib/backend";
-import { extractUrls } from "../lib/format";
+import { extractUrls, isMediaUrl } from "../lib/format";
+import { matchSiteRule, readSiteRules } from "../lib/siteRules";
 
 /**
  * 桌面置顶拖拽悬浮球（参考 MDM Drop Target）：
@@ -30,9 +31,18 @@ export function DropTargetWindow() {
     }
     try {
       const opts = await backend.getEngineOptions();
-      await backend.addTasks(urls, "http", {
-        saveDir: opts.saveDir,
-      });
+      const rules = readSiteRules();
+      for (const u of urls) {
+        const kind = isMediaUrl(u) ? "media" : "http";
+        const rule = matchSiteRule(u, rules);
+        await backend.addTasks([u], kind, {
+          saveDir: opts.saveDir,
+          connections: kind === "media" ? 1 : (rule?.connections ?? opts.connections),
+          speedLimit: rule?.speedLimit ?? null,
+          referer: rule?.referer || null,
+          userAgent: rule?.userAgent || null,
+        });
+      }
       triggerFlash("ok");
     } catch {
       triggerFlash("err");

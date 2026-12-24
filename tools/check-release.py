@@ -40,10 +40,15 @@ def check_release(directory: Path, tag: str) -> None:
     manifest = read_json(manifest_path)
     with (ROOT / "src-tauri/Cargo.toml").open("rb") as handle:
         cargo = tomllib.load(handle)
+    with (ROOT / "crates/download-engine/Cargo.toml").open("rb") as handle:
+        engine_cargo = tomllib.load(handle)
+    root_manifest = read_json(ROOT / "update-manifest.json")
     versions = {
         "package.json": read_json(ROOT / "package.json")["version"],
         "src-tauri/tauri.conf.json": read_json(ROOT / "src-tauri/tauri.conf.json")["version"],
         "src-tauri/Cargo.toml": cargo["package"]["version"],
+        "crates/download-engine/Cargo.toml": engine_cargo["package"]["version"],
+        "仓库根 update-manifest.json": root_manifest["app"]["latest"],
         "发布产物 update-manifest.json": manifest["app"]["latest"],
     }
     for name, actual in versions.items():
@@ -71,6 +76,22 @@ def check_release(directory: Path, tag: str) -> None:
                 raise ValueError("fluxdl.exe 的大小与更新清单不一致")
             if str(asset["sha256"]).lower() != digest:
                 raise ValueError("fluxdl.exe 的 SHA-256 与更新清单不一致")
+
+    ext_info = manifest.get("extension")
+    if isinstance(ext_info, dict) and isinstance(ext_info.get("asset"), dict):
+        ext_asset = ext_info["asset"]
+        ext_zip = directory / "fluxdl-extension.zip"
+        if not ext_zip.is_file():
+            raise ValueError("更新清单包含 extension 资产，但产物目录缺少 fluxdl-extension.zip")
+        ext_size = ext_zip.stat().st_size
+        with ext_zip.open("rb") as handle:
+            ext_digest = hashlib.file_digest(handle, "sha256").hexdigest()
+        if ext_asset.get("size") != ext_size:
+            raise ValueError("fluxdl-extension.zip 的大小与更新清单不一致")
+        if str(ext_asset.get("sha256", "")).lower() != ext_digest:
+            raise ValueError("fluxdl-extension.zip 的 SHA-256 与更新清单不一致")
+        if "fluxdl-extension.zip" in checksums and checksums["fluxdl-extension.zip"] != ext_digest:
+            raise ValueError("fluxdl-extension.zip 的 SHA-256 与 SHA256SUMS.txt 不一致")
 
 
 def main() -> int:

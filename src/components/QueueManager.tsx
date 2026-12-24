@@ -16,6 +16,7 @@ export function QueueManager() {
   const setQueues = useStore((s) => s.setQueues);
   const assignTaskQueue = useStore((s) => s.assignTaskQueue);
   const pushToast = useStore((s) => s.pushToast);
+  const askConfirm = useStore((s) => s.askConfirm);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [assignFilter, setAssignFilter] = useState("");
 
@@ -26,8 +27,15 @@ export function QueueManager() {
     });
   };
 
-  const remove = (q: Queue) => {
+  const remove = async (q: Queue) => {
     if (q.id === DEFAULT_QUEUE_ID) return;
+    const ok = await askConfirm({
+      title: `删除队列「${q.name}」？`,
+      message: "该队列中的任务不会被删除，将自动移回默认队列。",
+      confirmText: "删除队列",
+      danger: true,
+    });
+    if (!ok) return;
     setQueues({
       ...queues,
       queues: queues.queues.filter((x) => x.id !== q.id),

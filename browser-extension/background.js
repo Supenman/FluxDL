@@ -29,13 +29,17 @@ const STREAM_EXT = /\.(m4s|m3u8|mpd)(?:[?#]|$)/i;
 // 不能改 classify()：webRequest 看到的真实 .m4s 请求仍需标记「本页有视频」(stream)，
 // 那是另一条链路；这里只约束 probeResources 消息。
 const PROBE_SEGMENT_EXT = /\.(m4s|ts|m2ts|key)(?:[?#]|$)/i;
-// 只列国内站点：与桌面端 `looks_like_media` 保持一致。
-// 国外站点不做特殊适配，页面上嗅到的直链仍会作为普通下载发送。
+// 与桌面端 `looks_like_media` 及前端 `MEDIA_HOSTS` 保持逐项一致。
 const VIDEO_HOSTS = [
+  // 国内
   "bilibili.com", "b23.tv", "douyin.com", "iesdouyin.com",
   "kuaishou.com", "xiaohongshu.com", "xhslink.com", "weibo.com",
   "iqiyi.com", "youku.com", "mgtv.com", "v.qq.com",
   "music.163.com", "zhihu.com", "ixigua.com", "acfun.cn",
+  // 国外
+  "youtube.com", "youtu.be", "vimeo.com", "tiktok.com",
+  "twitter.com", "x.com", "instagram.com", "facebook.com",
+  "twitch.tv", "dailymotion.com", "nicovideo.jp",
 ];
 
 function headerValue(headers, name) {

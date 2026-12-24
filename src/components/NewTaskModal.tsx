@@ -125,14 +125,18 @@ export function NewTaskModal() {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape" && !submitting) setNewTaskOpen(false);
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !submitting) {
-        void submit();
+        if (hubListing) {
+          if (hubSelected.size > 0) void submitHubFiles(false);
+        } else {
+          void submit();
+        }
       }
     };
     const listener = (event: KeyboardEvent) => onKey(event);
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, submitting, text, mode, saveDir, connections, limit, format, referer, proxy, userAgent, scheduleLocal]);
+  }, [open, submitting, text, mode, saveDir, connections, limit, format, referer, proxy, userAgent, scheduleLocal, hubListing, hubSelected]);
 
   const urls = useMemo(() => extractUrls(text), [text]);
   const urlCounts = useMemo(() => countUrls(text), [text]);

@@ -83,13 +83,17 @@ echo "ext=$ext cf=$cf" >> "{log}"
 echo "[#abc123 1MiB/4MiB(25%) CN:8 DL:512KiB]" >&2
 echo "[#abc123 2MiB/4MiB(50%) CN:8 DL:512KiB]" >&2
 echo "WARNING: 假的 yt-dlp 告警" >&2
-# 找到 -P 后的目录与 -o 后的模板，落一个成品文件
-outdir="."
+# 找到 -P 后的目录与 -o 后的模板，落一个成品文件（无 -P 时为标题探测调用，不落盘）
+outdir=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-P" ]; then outdir="$a"; fi
   prev="$a"
 done
+if [ -z "$outdir" ]; then
+  echo "fake-video"
+  exit 0
+fi
 echo "payload" > "$outdir/fake-video.mp4"
 echo "FLUXDONE|$outdir/fake-video.mp4"
 "#
@@ -238,12 +242,16 @@ async fn aria2_progress_on_stdout_is_recognized() {
     std::fs::create_dir_all(&tools).unwrap();
     let aria2 = write_exe(&tools, "aria2c", &fake_aria2_body());
 
-    let body = r#"outdir="."
+    let body = r#"outdir=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-P" ]; then outdir="$a"; fi
   prev="$a"
 done
+if [ -z "$outdir" ]; then
+  echo "stdout"
+  exit 0
+fi
 # 只打 stdout，模拟 aria2 的真实行为
 for pct in 10 20 30 40 50 60 70 80 90; do
   echo "[#abc123 ${pct}MiB/100MiB(${pct}%) CN:16 DL:1MiB]"
@@ -306,12 +314,16 @@ async fn progressive_progress_reaches_engine_before_completion() {
     let aria2 = write_exe(&tools, "aria2c", &fake_aria2_body());
 
     // 定制的假 yt-dlp：慢速吐进度，最后落地文件
-    let body = r#"outdir="."
+    let body = r#"outdir=""
 prev=""
 for a in "$@"; do
   if [ "$prev" = "-P" ]; then outdir="$a"; fi
   prev="$a"
 done
+if [ -z "$outdir" ]; then
+  echo "slow"
+  exit 0
+fi
 for pct in 10 20 30 40 50 60 70 80 90; do
   echo "[#abc123 ${pct}MiB/100MiB(${pct}%) CN:8 DL:1MiB]" >&2
   sleep 0.12

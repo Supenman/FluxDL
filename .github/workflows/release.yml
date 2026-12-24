@@ -1,0 +1,104 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes (one bullet per line)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build Windows x64 installer and exe
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Fetch bundled Windows tools (yt-dlp, ffmpeg, aria2c)
+        shell: bash
+        env:
+          YTDLP_BASE: https://github.com/yt-dlp/yt-dlp/releases/latest/download
+          FFMPEG_WIN_URL: https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-win32-x64
+          ARIA2_WIN_URL: https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip
+        run: |
+          bash tools/fetch-tools.sh
+          ls -lh tools/yt-dlp.exe tools/ffmpeg.exe tools/aria2c.exe
+
+      - name: Build Tauri Windows app and NSIS installer
+        run: npx tauri build --bundles nsis
+
+      - name: Stage release artifacts, manifest, and SHA256SUMS
+        shell: pwsh
+        env:
+          INPUT_NOTES: ${{ inputs.notes }}
+        run: |
+          $conf = Get-Content -Raw -Path src-tauri/tauri.conf.json | ConvertFrom-Json
+          $ver = $conf.version
+          $out = "release-out"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+          $exe = "src-tauri/target/release/fluxdl.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          Copy-Item $exe "$out/fluxdl.exe"
+
+          $nsis = Get-ChildItem "src-tauri/target/release/bundle/nsis/*-setup.exe" | Select-Object -First 1
+          if (-not $nsis) { throw "Missing NSIS installer under src-tauri/target/release/bundle/nsis/" }
+          $setupName = "FluxDL-$ver-Setup.exe"
+          Copy-Item $nsis.FullName "$out/$setupName"
+
+          Copy-Item "update-manifest.json" "$out/update-manifest.json"
+
+          $noteArgs = @()
+          if ($env:INPUT_NOTES) {
+            foreach ($line in ($env:INPUT_NOTES -split "`r?`n")) {
+              $trimmed = $line.Trim()
+              if ($trimmed) { $noteArgs += $trimmed }
+            }
+          }
+          if ($noteArgs.Count -eq 0) {
+            $noteArgs = @("FluxDL v$ver 正式版")
+          }
+
+          python tools/build-update-manifest.py `
+            --version $ver `
+            --exe "$out/fluxdl.exe" `
+            --pack-extension browser-extension `
+            --extension-asset-name fluxdl-extension.zip `
+            --out "$out/update-manifest.json" `
+            --notes @noteArgs
+
+          Move-Item -Force "fluxdl-extension.zip" "$out/fluxdl-extension.zip"
+
+          $sumLines = @()
+          foreach ($name in @($setupName, "fluxdl.exe", "fluxdl-extension.zip", "update-manifest.json")) {
+            $hash = (Get-FileHash -Algorithm SHA256 "$out/$name").Hash.ToLowerInvariant()
+            $sumLines += "$hash  $name"
+          }
+          [System.IO.File]::WriteAllText("$out/SHA256SUMS.txt", (($sumLines -join "`n") + "`n"), [System.Text.UTF8Encoding]::new($false))
+
+          Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxdl-release-windows
+          path: release-out/
+          retention-days: 7

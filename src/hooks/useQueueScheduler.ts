@@ -45,7 +45,8 @@ export function useQueueScheduler() {
         }
         // 重试：失败自动重试，累加计数
         if (decision.retry.length) {
-          const retries = { ...state.queues.retries };
+          const latest = useStore.getState();
+          const retries = { ...latest.queues.retries };
           for (const id of decision.retry) {
             try {
               await backend.retry(id);
@@ -54,23 +55,32 @@ export function useQueueScheduler() {
               // ignore
             }
           }
-          state.setQueues({ ...state.queues, retries });
+          const afterRetry = useStore.getState();
+          afterRetry.setQueues({ ...afterRetry.queues, retries });
         }
 
         // 任务完成后清理其 held / retry 计数，避免集合无限增长
-        const alive = new Set(state.tasks.map((t) => t.id));
+        const latest = useStore.getState();
+        const alive = new Set(latest.tasks.map((t) => t.id));
         const nextHeld = [...held].filter((id) => alive.has(id));
+        const prevHeldSet = new Set(latest.scheduleHeld);
+        const heldChanged =
+          nextHeld.length !== prevHeldSet.size ||
+          nextHeld.some((id) => !prevHeldSet.has(id));
         const nextRetries = Object.fromEntries(
-          Object.entries(state.queues.retries).filter(
-            ([id]) => alive.has(id) && state.tasks.find((t) => t.id === id)?.status !== "completed",
+          Object.entries(latest.queues.retries).filter(
+            ([id]) =>
+              alive.has(id) &&
+              latest.tasks.find((t) => t.id === id)?.status !== "completed",
           ),
         );
-        if (
-          nextHeld.length !== state.scheduleHeld.length ||
-          JSON.stringify(nextRetries) !== JSON.stringify(state.queues.retries)
-        ) {
-          state.setScheduleHeld(nextHeld);
-          state.setQueues({ ...state.queues, retries: nextRetries });
+        const retriesChanged =
+          JSON.stringify(nextRetries) !== JSON.stringify(latest.queues.retries);
+        if (heldChanged) {
+          latest.setScheduleHeld(nextHeld);
+        }
+        if (retriesChanged) {
+          latest.setQueues({ ...latest.queues, retries: nextRetries });
         }
       } finally {
         running.current = false;

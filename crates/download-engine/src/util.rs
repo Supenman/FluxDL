@@ -76,7 +76,7 @@ fn filename_from_query(url: &Url) -> Option<String> {
                 .nth(1)
                 .map(|s| s.trim_matches('"').to_string())
         } else {
-            Some(raw.split(['/', '\\']).last().unwrap_or(&raw).to_string())
+            Some(raw.split(['/', '\\']).next_back().unwrap_or(&raw).to_string())
         }) else {
             continue;
         };
@@ -91,7 +91,7 @@ fn filename_from_query(url: &Url) -> Option<String> {
 pub fn filename_from_url(url: &Url) -> Option<String> {
     let from_path = url
         .path_segments()
-        .and_then(|segments| segments.last())
+        .and_then(|mut segments| segments.next_back())
         .filter(|last| !last.trim().is_empty())
         .map(|last| {
             let decoded = percent_decode_str(last).decode_utf8_lossy().to_string();

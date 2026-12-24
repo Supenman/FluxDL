@@ -68,10 +68,12 @@ pub fn extract_links_from_html(base_url: &Url, html: &str) -> GrabResult {
     let bytes = html.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() && links.len() < MAX_GRABBED_LINKS {
-        // 寻找 `href=`（不区分大小写）
-        if bytes[i] == b'h' || bytes[i] == b'H' {
-            if i + 5 <= bytes.len() && html[i..i + 5].eq_ignore_ascii_case("href=") {
-                let mut j = i + 5;
+        // 寻找 `href=`（不区分大小写；按字节切片避免在中文等多字节 UTF-8 字符中间切片 panic）
+        if (bytes[i] == b'h' || bytes[i] == b'H')
+            && i + 5 <= bytes.len()
+            && bytes[i..i + 5].eq_ignore_ascii_case(b"href=")
+        {
+            let mut j = i + 5;
                 while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                     j += 1;
                 }
@@ -143,7 +145,6 @@ pub fn extract_links_from_html(base_url: &Url, html: &str) -> GrabResult {
                     likely_file,
                 });
                 continue;
-            }
         }
         i += 1;
     }
@@ -230,5 +231,15 @@ mod tests {
         assert!(!res.links[2].likely_file);
         assert_eq!(res.links[0].filename, "app-1.0.zip");
         assert_eq!(res.links[1].filename, "model.safetensors");
+    }
+
+    #[test]
+    fn handles_utf8_chinese_text_after_letter_h_without_panic() {
+        let base = Url::parse("https://example.com/dl/").unwrap();
+        let html = r#"<html><title>h中文标题 H你好</title><body><p>h中文 H世界</p><a href="pkg.zip">下载</a></body></html>"#;
+        let res = extract_links_from_html(&base, html);
+        assert_eq!(res.title, "h中文标题 H你好");
+        assert_eq!(res.links.len(), 1);
+        assert_eq!(res.links[0].filename, "pkg.zip");
     }
 }

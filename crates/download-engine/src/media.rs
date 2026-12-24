@@ -399,7 +399,7 @@ pub async fn run(
     // 0.3.5：抖音「精选 / 推荐 / 主页」带 modal_id 的聚合页统一归一化成
     // yt-dlp 唯一认识的 /video/<id> 再交给它。**只改写传给 yt-dlp 的链接**：
     // 任务记录、referer、日志里的来源 URL 保持原样，用户看到的「来源」不会被悄悄改掉。
-    let media_url = normalize_media_url(&entry.url);
+    let media_url = normalize_media_url(&entry.current_url());
 
     let bin = options.yt_dlp_path.trim();
     let bin = if bin.is_empty() { "yt-dlp" } else { bin };
@@ -415,7 +415,7 @@ pub async fn run(
         // 标题探测必须与正式下载用同一份归一化链接；否则聚合页先报
         // Unsupported URL，标题永远停在默认名 "video"。
         let url = media_url.clone();
-        let is_bili = is_bilibili(&entry.url);
+        let is_bili = is_bilibili(&entry.current_url());
         let referer = entry.options.referer.clone();
         let proxy = entry.proxy.clone();
         tokio::spawn(async move {
@@ -465,7 +465,7 @@ pub async fn run(
     // 任一不满足就走 yt-dlp 原生下载器，功能不降级。
     // 0.3.4 起 Engine::add 已对所有 Media 任务关闭 aria2（分片流恒 CN:1），
     // 这里再叠加 aria2_suits_url 作为 URL 层兜底，防止其他入口重新启用。
-    let aria2_bin = if entry.options.aria2 && aria2_suits_url(&entry.url) {
+    let aria2_bin = if entry.options.aria2 && aria2_suits_url(&entry.current_url()) {
         aria2::locate(&aria2_candidates(&options))
     } else {
         None
@@ -510,7 +510,7 @@ pub async fn run(
 
     // B 站：显式指定 tv / app 客户端。web 端匿名单连接被限速到 ~120 KB/s，
     // 而 tv/app 客户端拿到的下发地址限速宽松得多。
-    if is_bilibili(&entry.url) {
+    if is_bilibili(&entry.current_url()) {
         cmd.arg("--extractor-args").arg("bilibili:player_client=tv,app");
     }
     if let Some(ffmpeg) = options.ffmpeg_path.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -732,7 +732,7 @@ pub async fn run(
             .rev()
             .collect::<Vec<_>>()
             .join(" / ");
-        let hint = failure_hint(&errors, &entry.url);
+        let hint = failure_hint(&errors, &entry.current_url());
         return Err(EngineError::message(if tail.is_empty() {
             format!("yt-dlp 退出码 {:?}{hint}", status.code())
         } else {

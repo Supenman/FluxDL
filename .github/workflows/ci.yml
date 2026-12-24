@@ -20,9 +20,13 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
       - run: cargo +stable test --locked -p fluxdl-engine
+      - name: Check capture_guard tests
+        run: |
+          rustc +stable --edition 2021 --test src-tauri/src/capture_guard.rs -o /tmp/capture_guard_test
+          /tmp/capture_guard_test
 
   engine-windows:
-    name: HTTP and persistence tests (Windows)
+    name: HTTP, persistence and Tauri tests (Windows)
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -32,6 +36,15 @@ jobs:
       - run: rustup toolchain install stable --profile minimal
       # Several media fixtures use POSIX shell syntax and run in the Linux job.
       - run: cargo +stable test --locked -p fluxdl-engine --test http_engine --test regression --test rebalance
+      - name: Check and test src-tauri (Windows)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Path dist/index.html -Value "<!doctype html>"
+          foreach ($f in @("tools/aria2c.exe", "tools/ffmpeg.exe", "tools/yt-dlp.exe")) {
+            if (-not (Test-Path $f)) { New-Item -ItemType File -Force -Path $f | Out-Null }
+          }
+          cargo +stable test --locked --manifest-path src-tauri/Cargo.toml --lib
 
   frontend:
     name: Frontend build and contracts

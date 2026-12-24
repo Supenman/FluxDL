@@ -96,7 +96,7 @@ async fn probe(
                 _ = tokio::time::sleep(Duration::from_millis(500 * (1u64 << attempt))) => {}
             }
         }
-        let req = apply_headers(client.get(&entry.url), entry).header(RANGE, "bytes=0-0");
+        let req = apply_headers(client.get(entry.current_url()), entry).header(RANGE, "bytes=0-0");
         let resp = tokio::select! {
             _ = token.cancelled() => return Err(EngineError::Paused),
             r = tokio::time::timeout(Duration::from_secs(25), req.send()) => match r {
@@ -244,7 +244,7 @@ async fn overlap_confirms_resume(
     }
 
     // 向服务器请求同一区间的字节。
-    let req = apply_headers(client.get(&entry.url), entry).header(RANGE, format!("bytes={start}-{end}"));
+    let req = apply_headers(client.get(entry.current_url()), entry).header(RANGE, format!("bytes={start}-{end}"));
     let resp = tokio::select! {
         _ = token.cancelled() => return Err(EngineError::Paused),
         r = tokio::time::timeout(Duration::from_secs(20), req.send()) => match r {
@@ -358,6 +358,8 @@ pub async fn run(
                 let dir = save_path.parent().unwrap_or(Path::new("."));
                 let candidate = util::unique_path(dir, name);
                 if candidate != save_path {
+                    engine.release_reserved(&stored_path.to_string_lossy());
+                    engine.reserve_path(&candidate);
                     save_path = candidate;
                     renamed = true;
                 }
@@ -389,7 +391,7 @@ pub async fn run(
         // 阶段一 #5：再受"该主机历史承压能力"约束。无失败记录时原样返回，行为不变；
         // 只有该主机出现过 429/5xx 才会收敛，避免高并发被服务器封禁。
         let effective = engine
-            .suggest_connections(&entry.url, effective as usize)
+            .suggest_connections(&entry.current_url(), effective as usize)
             .clamp(1, u8::MAX as usize) as u8;
         segments = util::plan_segments(total, effective)
             .into_iter()
@@ -497,7 +499,7 @@ pub async fn run(
         engine.emit_task(entry).await;
         engine.emit_log(&entry.id, "传输完成，正在校验磁盘文件完整性…".to_string());
         // 阶段一 #4：先做服务器真实性校验（若有 Repr-Digest），再做写盘回读校验。
-        ensure_server_integrity(&entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
+        ensure_server_integrity(entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
         // 不可续传的单流同样做写后回读校验，校验通过才落成最终文件。
         finalize_verified(&entry, &file, &part_path, &save_path, &[digest]).await?;
         let mut view = entry.view.lock().await;
@@ -560,11 +562,13 @@ pub async fn run(
                     Some(Ok(Err(err))) => {
                         first_error = Some(err);
                         set.abort_all();
+                        while set.join_next().await.is_some() {}
                         break;
                     }
                     Some(Err(join_err)) => {
                         first_error = Some(EngineError::message(format!("下载线程异常：{join_err}")));
                         set.abort_all();
+                        while set.join_next().await.is_some() {}
                         break;
                     }
                     None => {}
@@ -628,7 +632,7 @@ pub async fn run(
     }
     engine.emit_task(entry).await;
     engine.emit_log(&entry.id, "传输完成，正在校验磁盘文件完整性…".to_string());
-    ensure_server_integrity(&entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
+    ensure_server_integrity(entry, &file, &part_path, probe.integrity.as_ref(), total).await?;
     finalize_verified(&entry, &file, &part_path, &save_path, &digests).await?;
     let mut view = entry.view.lock().await;
     view.downloaded_bytes = total;
@@ -656,7 +660,7 @@ async fn segment_loop(
     // 它们在此前的运行里已校验过，或至少从未被本次响应体重新提供）。
     let digest_start = pos;
     let mut sink = util::DigestSink::new();
-    let mut last_error: Option<EngineError> = None;
+    let mut last_error: Option<EngineError>;
     // 慢连接判定：任务级或全局限速开启时吞吐低是人为的，绝不当成慢线路。
     let stall_enabled = entry.limiter.limit().is_none() && global.limit().is_none();
     let mut watch = util::StallWatch::new(0.0);
@@ -664,7 +668,9 @@ async fn segment_loop(
     // 换线不消耗 RETRIES（错误重试预算）：换线是主动优化，不是失败。
     let mut attempts_left = RETRIES;
 
+    let entry_url = entry.current_url();
     loop {
+        last_error = None;
         // A2：每轮读回共享边界。若本段已被分流，end 会被收缩到切点，
         // 写到切点即自然收尾（pos > end），后半段由新连接负责。
         {
@@ -681,134 +687,137 @@ async fn segment_loop(
             return Err(EngineError::Paused);
         }
 
-        let mut req = apply_headers(client.get(&entry.url), &entry)
+        let mut req = apply_headers(client.get(&entry_url), &entry)
             .header(RANGE, format!("bytes={pos}-{end}"));
         if let Some(etag) = &etag {
             req = req.header(IF_RANGE, etag.as_str());
         }
-        let resp = tokio::select! {
+        let resp_opt = tokio::select! {
             _ = token.cancelled() => return Err(EngineError::Paused),
             r = tokio::time::timeout(Duration::from_secs(30), req.send()) => match r {
                 Err(_) => {
-                    crate::dns::invalidate_url(&entry.url);
+                    crate::dns::invalidate_url(&entry_url);
                     last_error = Some(EngineError::message("分段连接超时"));
-                    continue;
+                    None
                 }
                 Ok(Err(e)) => {
                     last_error = Some(EngineError::Http(e));
-                    continue;
+                    None
                 }
-                Ok(Ok(resp)) => resp,
+                Ok(Ok(resp)) => Some(resp),
             }
         };
 
-        let status = resp.status();
-        if status != StatusCode::PARTIAL_CONTENT {
-            if status == StatusCode::OK {
-                if etag.is_some() {
-                    return Err(EngineError::message("远端文件已变化或服务器不支持条件续传，请重试"));
-                }
-                return Err(EngineError::message("服务器忽略 Range 请求，无法多线程下载"));
-            }
-            // 阶段一 #5：服务器明确的限流/过载信号 → 收敛该主机连接数。
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                engine.note_host_failure(&entry.url, crate::host_limit::FailureKind::TooManyRequests);
-            } else if status.is_server_error() {
-                crate::dns::invalidate_url(&entry.url);
-                engine.note_host_failure(&entry.url, crate::host_limit::FailureKind::ServerError);
-            }
-            let err = EngineError::message(format!("分段请求失败：HTTP {}", status.as_u16()));
-            if status.is_client_error() {
-                return Err(err);
-            }
-            last_error = Some(err);
-            continue;
-        }
-        if let Some(expected) = etag.as_deref() {
-            if resp.headers().contains_key(ETAG) && strong_etag(resp.headers()) != Some(expected) {
-                return Err(EngineError::message("远端文件已变化，请重试"));
-            }
-        }
-
-        // 一条连接的 chunk 循环。心跳分支与数据分支在 select 内各自内联处理，
-        // 让「零字节死连接」也能被观测到；分支都只借用自己那一份状态，互不干扰。
-        let mut stream = resp.bytes_stream();
-        let mut clean_end = false;
         let mut swapped = false;
-        let mut tick = tokio::time::interval(Duration::from_secs(util::STALL_TICK_SECS));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        tick.tick().await; // 消费立即触发的第一拍，让计时从现在开始
-        loop {
-            tokio::select! {
-                _ = token.cancelled() => return Err(EngineError::Paused),
-                _ = tick.tick() => {
-                    if stall_enabled {
-                        let now = clock.elapsed().as_secs_f64();
-                        let remaining = end.saturating_sub(pos).saturating_add(1);
-                        if watch.observe(now, 0, remaining, true) {
-                            swapped = true;
-                        }
+        let mut clean_end = false;
+
+        if let Some(resp) = resp_opt {
+            let status = resp.status();
+            if status != StatusCode::PARTIAL_CONTENT {
+                if status == StatusCode::OK {
+                    if etag.is_some() {
+                        return Err(EngineError::message("远端文件已变化或服务器不支持条件续传，请重试"));
                     }
+                    return Err(EngineError::message("服务器忽略 Range 请求，无法多线程下载"));
                 }
-                item = stream.next() => {
-                    match item {
-                        None => clean_end = true,
-                        Some(Err(e)) => last_error = Some(EngineError::Http(e)),
-                        Some(Ok(chunk)) => {
-                            if !chunk.is_empty() {
-                                // 实时同步被动态再平衡收缩后的共享边界 end，杜绝与新分流连接重叠下载
-                                // 导致的流量翻倍与 downloaded 计数膨胀（如 730 MB / 290 MB）。
-                                {
-                                    let segs = entry.segments.lock();
-                                    if let Some(shared) = segs.get(index) {
-                                        end = shared.end;
-                                    }
+                // 阶段一 #5：服务器明确的限流/过载信号 → 收敛该主机连接数。
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    engine.note_host_failure(&entry_url, crate::host_limit::FailureKind::TooManyRequests);
+                } else if status.is_server_error() {
+                    crate::dns::invalidate_url(&entry_url);
+                    engine.note_host_failure(&entry_url, crate::host_limit::FailureKind::ServerError);
+                }
+                let err = EngineError::message(format!("分段请求失败：HTTP {}", status.as_u16()));
+                if status.is_client_error() {
+                    return Err(err);
+                }
+                last_error = Some(err);
+            } else if let Some(expected) = etag.as_deref() {
+                if resp.headers().contains_key(ETAG) && strong_etag(resp.headers()) != Some(expected) {
+                    return Err(EngineError::message("远端文件已变化，请重试"));
+                }
+            }
+
+            if last_error.is_none() {
+                // 一条连接的 chunk 循环。心跳分支与数据分支在 select 内各自内联处理，
+                // 让「零字节死连接」也能被观测到；分支都只借用自己那一份状态，互不干扰。
+                let mut stream = resp.bytes_stream();
+                let mut tick = tokio::time::interval(Duration::from_secs(util::STALL_TICK_SECS));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                tick.tick().await; // 消费立即触发的第一拍，让计时从现在开始
+                loop {
+                    tokio::select! {
+                        _ = token.cancelled() => return Err(EngineError::Paused),
+                        _ = tick.tick() => {
+                            if stall_enabled {
+                                let now = clock.elapsed().as_secs_f64();
+                                let remaining = end.saturating_sub(pos).saturating_add(1);
+                                if watch.observe(now, 0, remaining, true) {
+                                    swapped = true;
                                 }
-                                if pos > end {
-                                    break;
-                                }
-                                let max_allowed = end.saturating_sub(pos).saturating_add(1);
-                                let take = (chunk.len() as u64).min(max_allowed) as usize;
-                                let chunk = chunk.slice(..take);
-                                let len = chunk.len() as u64;
-                                entry.limiter.acquire(len).await;
-                                global.acquire(len).await;
-                                if token.is_cancelled() {
-                                    return Err(EngineError::Paused);
-                                }
-                                util::write_at(&file, &chunk, pos)?;
-                                // 增量摘要与写盘用同一批字节，保证「网络字节 == 落盘字节」可比。
-                                sink.update(&chunk);
-                                pos += len;
-                                entry.downloaded.fetch_add(len, Ordering::Relaxed);
-                                mark_segment(&entry, index, pos - start);
-                                if stall_enabled {
-                                    let now = clock.elapsed().as_secs_f64();
-                                    let remaining = end.saturating_sub(pos).saturating_add(1);
-                                    if watch.observe(now, len, remaining, true) {
-                                        swapped = true;
+                            }
+                        }
+                        item = stream.next() => {
+                            match item {
+                                None => clean_end = true,
+                                Some(Err(e)) => last_error = Some(EngineError::Http(e)),
+                                Some(Ok(chunk)) => {
+                                    if !chunk.is_empty() {
+                                        // 实时同步被动态再平衡收缩后的共享边界 end，杜绝与新分流连接重叠下载
+                                        // 导致的流量翻倍与 downloaded 计数膨胀（如 730 MB / 290 MB）。
+                                        {
+                                            let segs = entry.segments.lock();
+                                            if let Some(shared) = segs.get(index) {
+                                                end = shared.end;
+                                            }
+                                        }
+                                        if pos > end {
+                                            break;
+                                        }
+                                        let max_allowed = end.saturating_sub(pos).saturating_add(1);
+                                        let take = (chunk.len() as u64).min(max_allowed) as usize;
+                                        let chunk = chunk.slice(..take);
+                                        let len = chunk.len() as u64;
+                                        entry.limiter.acquire(len).await;
+                                        global.acquire(len).await;
+                                        if token.is_cancelled() {
+                                            return Err(EngineError::Paused);
+                                        }
+                                        util::write_at(&file, &chunk, pos)?;
+                                        // 增量摘要与写盘用同一批字节，保证「网络字节 == 落盘字节」可比。
+                                        sink.update(&chunk);
+                                        pos += len;
+                                        entry.downloaded.fetch_add(len, Ordering::Relaxed);
+                                        mark_segment(&entry, index, pos - start);
+                                        if stall_enabled {
+                                            let now = clock.elapsed().as_secs_f64();
+                                            let remaining = end.saturating_sub(pos).saturating_add(1);
+                                            if watch.observe(now, len, remaining, true) {
+                                                swapped = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    if swapped || clean_end || last_error.is_some() || pos > end {
+                        break;
+                    }
                 }
-            }
-            if swapped || clean_end || last_error.is_some() || pos > end {
-                break;
             }
         }
 
         if pos > end {
             mark_segment(&entry, index, pos - start);
             // 阶段一 #5：段成功完成 → 主机上限缓慢回升（加性增，封顶硬上限）。
-            engine.note_host_success(&entry.url);
+            engine.note_host_success(&entry_url);
             return Ok(Some(sink.finish(digest_start, pos)));
         }
         if swapped {
             // 换线：从已写到的 pos 重新发 Range（换一条连接），重置热身/窗口，
             // 但不消耗错误重试预算、也不丢弃已写字节。
-            crate::dns::invalidate_url(&entry.url);
+            crate::dns::invalidate_url(&entry_url);
             watch.on_reconnect(clock.elapsed().as_secs_f64());
             engine.emit_log(
                 &entry.id,
@@ -909,7 +918,7 @@ async fn sequential_stream(
         if token.is_cancelled() {
             return Err(EngineError::Paused);
         }
-        let req = apply_headers(client.get(&entry.url), entry);
+        let req = apply_headers(client.get(entry.current_url()), entry);
         let resp = tokio::select! {
             _ = token.cancelled() => return Err(EngineError::Paused),
             r = tokio::time::timeout(Duration::from_secs(30), req.send()) => match r {

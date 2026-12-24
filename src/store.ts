@@ -22,6 +22,19 @@ import {
 
 export type Theme = "dark" | "light" | "system";
 export type Tone = "info" | "success" | "error";
+export type SettingsTab = "download" | "rules" | "appearance" | "tools" | "all";
+
+export interface ConfirmDialogOptions {
+  title: string;
+  message: string;
+  confirmText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}
+
+export interface ConfirmDialogState extends ConfirmDialogOptions {
+  resolve: (confirmed: boolean) => void;
+}
 
 export interface Toast {
   id: string;
@@ -158,6 +171,9 @@ interface AppStore {
   /** 独立进度窗口显示的任务 id */
   progressId: string | null;
   view: "tasks" | "settings";
+  settingsTab: SettingsTab;
+  settingsAnchor: string | null;
+  confirmDialog: ConfirmDialogState | null;
   newTaskOpen: boolean;
   newTaskSeed: string;
   commandOpen: boolean;
@@ -206,6 +222,11 @@ interface AppStore {
   setScheduleHeld: (ids: string[]) => void;
   setProgressId: (id: string | null) => void;
   setView: (view: "tasks" | "settings") => void;
+  setSettingsTab: (tab: SettingsTab) => void;
+  openSettings: (tab?: SettingsTab, anchor?: string | null) => void;
+  clearSettingsAnchor: () => void;
+  askConfirm: (options: ConfirmDialogOptions) => Promise<boolean>;
+  resolveConfirm: (confirmed: boolean) => void;
   setNewTaskOpen: (open: boolean, seed?: string) => void;
   setCommandOpen: (open: boolean) => void;
   setClipboardOffer: (url: string | null) => void;
@@ -227,7 +248,7 @@ const statusOrder: Record<TaskStatus, number> = {
   completed: 5,
 };
 
-export const useStore = create<AppStore>((set) => ({
+export const useStore = create<AppStore>((set, get) => ({
   tasks: [],
   selectedId: null,
   focusedId: null,
@@ -252,6 +273,9 @@ export const useStore = create<AppStore>((set) => ({
   scheduleHeld: [],
   progressId: null,
   view: "tasks",
+  settingsTab: "download",
+  settingsAnchor: null,
+  confirmDialog: null,
   newTaskOpen: false,
   newTaskSeed: "",
   commandOpen: false,
@@ -402,6 +426,28 @@ export const useStore = create<AppStore>((set) => ({
   setProgressId: (progressId) => set({ progressId }),
 
   setView: (view) => set({ view, selectedId: null, focusedId: null }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  openSettings: (tab = "download", anchor = null) =>
+    set({
+      view: "settings",
+      settingsTab: tab,
+      settingsAnchor: anchor,
+      selectedId: null,
+      focusedId: null,
+    }),
+  clearSettingsAnchor: () => set({ settingsAnchor: null }),
+  askConfirm: (options) =>
+    new Promise<boolean>((resolve) => {
+      const prev = get().confirmDialog;
+      if (prev) prev.resolve(false);
+      set({ confirmDialog: { ...options, resolve } });
+    }),
+  resolveConfirm: (confirmed) => {
+    const current = get().confirmDialog;
+    if (!current) return;
+    set({ confirmDialog: null });
+    current.resolve(confirmed);
+  },
 
   setNewTaskOpen: (open, seed) =>
     set({

@@ -26,6 +26,8 @@
   /* —— 表面 —— */
   --bg: var(--p-surface-0);
   --bg-elevated: var(--p-surface-1);
+  --surface: var(--p-surface-1);
+  --surface-subtle: var(--p-surface-2);
   --panel: var(--p-surface-2);
   --panel-2: var(--p-surface-hover);
   --panel-3: #363C48;            /* 规范未定义的第 4 层：轨道/滚动条槽，同色相派生 */
@@ -35,6 +37,7 @@
   /* —— 文字 —— */
   --text: var(--p-text-primary);
   --text-2: var(--p-text-secondary);
+  --text-muted: var(--p-text-secondary);
   --text-3: #8291A5;             /* AA 修正①：可读辅助文字，S2 上 4.72:1（规范禁用色 3.18:1 不足） */
   --text-disabled: var(--p-text-disabled);
 
@@ -50,8 +53,11 @@
 
   /* —— 功能色 —— */
   --success: var(--p-success);
+  --ok: var(--p-success);
+  --success-text: #34D399;
   --success-soft: rgba(16, 185, 129, 0.13);
   --warn: var(--p-warning);
+  --warning-text: #FBBF24;
   --warn-soft: rgba(245, 158, 11, 0.13);
   --danger: var(--p-error);
   --danger-soft: rgba(239, 68, 68, 0.13);
@@ -103,6 +109,8 @@
 
   --bg: var(--p-surface-0);
   --bg-elevated: var(--p-surface-1);
+  --surface: var(--p-surface-1);
+  --surface-subtle: var(--p-surface-2);
   --panel: var(--p-surface-2);
   --panel-2: var(--p-surface-hover);
   --panel-3: #E2E8F0;
@@ -111,6 +119,7 @@
 
   --text: var(--p-text-primary);
   --text-2: #52607A;             /* AA 修正⑤：规范 #64748B 在卡片上 4.34:1，提一档至 5.79:1 */
+  --text-muted: #52607A;
   --text-3: #5F6E82;             /* AA 修正①：S2 上 4.75:1（规范禁用色 2.34:1 不足） */
   --text-disabled: var(--p-text-disabled);
 
@@ -124,8 +133,11 @@
   --danger-ink: #FFFFFF;              /* 浅色 #DC2626 上白字 4.83:1 */
 
   --success: var(--p-success);
+  --ok: var(--p-success);
+  --success-text: var(--p-success);
   --success-soft: rgba(4, 120, 87, 0.10);
   --warn: var(--p-warning);
+  --warning-text: var(--p-warning);
   --warn-soft: rgba(180, 83, 9, 0.09);
   --danger: var(--p-error);
   --danger-soft: rgba(185, 28, 28, 0.09);
@@ -4038,6 +4050,14 @@ kbd {
   bottom: calc(var(--statusbar-h) + 76px);
 }
 
+.toast-stack:has(.toast:nth-child(2)) ~ .clipboard-offer {
+  bottom: calc(var(--statusbar-h) + 132px);
+}
+
+.toast-stack:has(.toast:nth-child(3)) ~ .clipboard-offer {
+  bottom: calc(var(--statusbar-h) + 188px);
+}
+
 .clipboard-offer-icon {
   display: grid;
   place-items: center;
@@ -5351,7 +5371,7 @@ kbd {
 /* ===== 悬浮进度预览（第二批手感项） ===== */
 .task-hover-preview {
   position: fixed;
-  z-index: 120;
+  z-index: 52;
   width: 236px;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
@@ -6008,7 +6028,7 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  z-index: 80;
+  z-index: 50;
 }
 
 .idm-menu-item {
@@ -6417,4 +6437,80 @@ kbd {
 
 .drop-orb.is-err {
   background: linear-gradient(135deg, #ef4444, #dc2626);
+}
+
+/* 统一应用内确认弹窗（替代浏览器原生 window.confirm） */
+.confirm-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  background: rgba(2, 6, 12, 0.56);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.confirm-dialog-card {
+  width: 380px;
+  max-width: 100%;
+  padding: 18px 20px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: toast-in 0.16s var(--ease);
+}
+
+.confirm-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--text);
+}
+
+.confirm-dialog-head.is-danger svg {
+  color: var(--danger-text);
+}
+
+.confirm-dialog-head h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.confirm-dialog-body {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.55;
+  white-space: pre-line;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.confirm-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--radius-xs);
+  font-size: 12.5px;
+  font-weight: 500;
+  background: var(--danger);
+  color: var(--danger-ink);
+  transition: filter 0.14s var(--ease);
+}
+
+.confirm-danger-btn:hover {
+  filter: brightness(1.08);
 }

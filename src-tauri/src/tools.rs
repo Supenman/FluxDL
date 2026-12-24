@@ -192,7 +192,7 @@ fn remote_cache() -> &'static Mutex<HashMap<String, (i64, Vec<RemoteVersion>)>> 
 
 async fn fetch_remote(tool: &str, proxy: Option<&str>) -> Vec<RemoteVersion> {
     {
-        let cache = remote_cache().lock().unwrap();
+        let cache = remote_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some((at, list)) = cache.get(tool) {
             if update::now_ms() - at < REMOTE_TTL_MS {
                 return list.clone();
@@ -237,7 +237,7 @@ async fn fetch_remote(tool: &str, proxy: Option<&str>) -> Vec<RemoteVersion> {
         }
     }
 
-    let mut cache = remote_cache().lock().unwrap();
+    let mut cache = remote_cache().lock().unwrap_or_else(|e| e.into_inner());
     cache.insert(tool.to_string(), (update::now_ms(), list.clone()));
     list
 }

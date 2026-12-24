@@ -18,7 +18,7 @@ import {
   HardDrive,
   Settings2,
 } from "lucide-react";
-import { useStore } from "../store";
+import { useStore, type SettingsTab } from "../store";
 import { backend, isTauri } from "../lib/backend";
 import type { EngineInfo, EngineOptions, ToolProgress } from "../lib/types";
 import { cx, formatBytes, formatSpeed } from "../lib/format";
@@ -56,8 +56,6 @@ function Toggle({
   );
 }
 
-type SettingsTab = "download" | "rules" | "appearance" | "tools" | "all";
-
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "download", label: "下载与体验" },
   { id: "rules", label: "队列与站点规则" },
@@ -84,6 +82,10 @@ export function SettingsPage() {
   const setDirection = useStore((s) => s.setDirection);
   const setSettings = useStore((s) => s.setSettings);
   const pushToast = useStore((s) => s.pushToast);
+  const activeTab = useStore((s) => s.settingsTab);
+  const setActiveTab = useStore((s) => s.setSettingsTab);
+  const settingsAnchor = useStore((s) => s.settingsAnchor);
+  const clearSettingsAnchor = useStore((s) => s.clearSettingsAnchor);
 
   const [info, setInfo] = useState<EngineInfo | null>(null);
   const [appVersion, setAppVersion] = useState<string>("");
@@ -94,13 +96,21 @@ export function SettingsPage() {
   } | null>(null);
   const [checking, setChecking] = useState(false);
   const [saved, setSaved] = useState(true);
-  const [activeTab, setActiveTab] = useState<SettingsTab>("download");
   const show = (tab: Exclude<SettingsTab, "all">) => activeTab === "all" || activeTab === tab;
   const [snoozeLabel, setSnoozeLabel] = useState(() => getNotificationSnoozeLabel());
   const [installing, setInstalling] = useState(false);
   const [progress, setProgress] = useState<ToolProgress | null>(null);
   const saveTimer = useRef<number | null>(null);
   const themeFileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!settingsAnchor) return;
+    const timer = window.setTimeout(() => {
+      document.getElementById(settingsAnchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      clearSettingsAnchor();
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [settingsAnchor, activeTab, clearSettingsAnchor]);
 
   const importTheme = async (file: File | undefined) => {
     if (!file) return;
@@ -941,7 +951,7 @@ export function SettingsPage() {
       {show("tools") && <UpdateSection />}
 
       {show("tools") && (
-      <section className="settings-section">
+      <section className="settings-section" id="about-fluxdl">
         <div className="section-head">
           <span className="section-icon">
             <Info size={16} />

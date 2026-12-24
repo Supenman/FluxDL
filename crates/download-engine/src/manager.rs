@@ -59,7 +59,7 @@ pub(crate) struct Sample {
 pub struct TaskEntry {
     pub id: String,
     pub kind: TaskKind,
-    pub url: String,
+    pub url: RwLock<String>,
     pub user_agent: String,
     pub proxy: Option<String>,
     pub view: AsyncMutex<TaskView>,
@@ -71,6 +71,13 @@ pub struct TaskEntry {
     pub wanted_pause: AtomicBool,
     pub finished: AtomicBool,
     pub(crate) sample: Mutex<Sample>,
+    pub(crate) stopped: Notify,
+}
+
+impl TaskEntry {
+    pub(crate) fn current_url(&self) -> String {
+        self.url.read().clone()
+    }
 }
 
 pub struct Engine {
@@ -123,7 +130,7 @@ impl Engine {
             let entry = Arc::new(TaskEntry {
                 id: id.clone(),
                 kind: p.view.kind,
-                url: p.view.url.clone(),
+                url: RwLock::new(p.view.url.clone()),
                 user_agent: p
                     .view
                     .user_agent
@@ -139,6 +146,7 @@ impl Engine {
                 wanted_pause: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 sample: Mutex::new(Sample::default()),
+                stopped: Notify::new(),
             });
             order.push(id.clone());
             map.insert(id, entry);
@@ -496,7 +504,7 @@ impl Engine {
         let entry = Arc::new(TaskEntry {
             id: id.clone(),
             kind,
-            url: view.url.clone(),
+            url: RwLock::new(view.url.clone()),
             user_agent: view
                 .user_agent
                 .clone()
@@ -511,6 +519,7 @@ impl Engine {
             wanted_pause: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             sample: Mutex::new(Sample::default()),
+            stopped: Notify::new(),
         });
 
         self.tasks.write().insert(id.clone(), entry);
@@ -582,29 +591,41 @@ impl Engine {
             }
         }
 
-        // P1-6 修复：检查与置位必须在同一临界区。原来是「先读 cancel 判断有没有
-        // 在跑，隔了几个 await，再写新 token」，并发 resume 会各自启动一个 runner，
-        // 后写的 token 覆盖前一个；pause 只取消得到最后一个，旧 runner 继续下载。
+        // P1-6 修复：检查与置位（含状态位与 wanted_pause）必须在同一临界区。
+        // 统一锁顺序：先 cancel 后 view，与 pause() 保持一致避免死锁；
+        // 若旧 runner 已取消但尚未完全退出，先等待其落盘收尾，杜绝两个 runner 重叠写盘。
         let token = CancellationToken::new();
-        {
-            let mut cancel = entry.cancel.lock().await;
-            if cancel
-                .as_ref()
-                .map(|t| !t.is_cancelled())
-                .unwrap_or(false)
-            {
-                return;
+        loop {
+            let notified = entry.stopped.notified();
+            tokio::pin!(notified);
+            let should_wait = {
+                let mut cancel = entry.cancel.lock().await;
+                match cancel.as_ref() {
+                    Some(t) if !t.is_cancelled() => return,
+                    Some(_) => {
+                        notified.as_mut().enable();
+                        true
+                    }
+                    None => {
+                        let mut view = entry.view.lock().await;
+                        if view.status == TaskStatus::Completed || view.pending_approval {
+                            return;
+                        }
+                        *cancel = Some(token.clone());
+                        view.status = TaskStatus::Queued;
+                        view.error = None;
+                        entry.wanted_pause.store(false, Ordering::SeqCst);
+                        entry.finished.store(false, Ordering::SeqCst);
+                        false
+                    }
+                }
+            };
+            if should_wait {
+                let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
+            } else {
+                break;
             }
-            *cancel = Some(token.clone());
         }
-
-        {
-            let mut view = entry.view.lock().await;
-            view.status = TaskStatus::Queued;
-            view.error = None;
-        }
-        entry.wanted_pause.store(false, Ordering::SeqCst);
-        entry.finished.store(false, Ordering::SeqCst);
         {
             // 0.3.8：恢复要连平滑速度一起清零。只清 `at` 会让 EMA 继承暂停前的高速，
             // 恢复瞬间显示一个虚高且缓慢衰减的速度，而不是从当前真实值重新起步。
@@ -625,10 +646,13 @@ impl Engine {
             // 覆盖槽位，旧 runner 若无条件清空，会把新 runner 的 token 抹掉，导致
             // pause 只取消到部分连接、漏掉仍在下载的连接（p1_6 回归）。
             token.cancel();
-            let mut cancel = entry_ref.cancel.lock().await;
-            if cancel.as_ref() == Some(&token) {
-                *cancel = None;
+            {
+                let mut cancel = entry_ref.cancel.lock().await;
+                if cancel.as_ref() == Some(&token) {
+                    *cancel = None;
+                }
             }
+            entry_ref.stopped.notify_waiters();
         });
     }
 
@@ -706,25 +730,55 @@ impl Engine {
     }
 
     /// 释放 `add` 时为任务占用的目标路径。用同步锁，不跨 await。
-    fn release_reserved(&self, save_path: &str) {
+    pub(crate) fn release_reserved(&self, save_path: &str) {
         self.reserved.lock().remove(&PathBuf::from(save_path));
+    }
+
+    /// 占用目标路径（改名 / 重试时调用）。用同步锁，不跨 await。
+    pub(crate) fn reserve_path(&self, save_path: &Path) {
+        self.reserved.lock().insert(save_path.to_path_buf());
     }
 
     pub async fn pause(&self, id: &str) {
         let Some(entry) = self.get(id) else { return };
-        entry.wanted_pause.store(true, Ordering::SeqCst);
-        if let Some(token) = entry.cancel.lock().await.clone() {
-            token.cancel();
+        let notified = entry.stopped.notified();
+        tokio::pin!(notified);
+        let had_runner = {
+            // 与 spawn_runner() 保持相同锁顺序（先 cancel 后 view），避免竞态与死锁。
+            let cancel = entry.cancel.lock().await;
+            entry.wanted_pause.store(true, Ordering::SeqCst);
+            let running = if let Some(token) = cancel.as_ref() {
+                notified.as_mut().enable();
+                token.cancel();
+                true
+            } else {
+                false
+            };
+            let mut view = entry.view.lock().await;
+            // B2：手动暂停视为取消定时，清掉计划时间。
+            view.scheduled_at = None;
+            view.speed_bps = 0;
+            view.eta_seconds = None;
+            if !running && (view.status.is_active() || view.status == TaskStatus::Queued) {
+                view.status = TaskStatus::Paused;
+            }
+            running
+        };
+        if had_runner {
+            // 等待在途分段连接全部退出并写完最后一个 chunk，再将状态落为 Paused，
+            // 避免暂停后 downloaded_bytes 仍继续跳动或与紧随其后的 resume 撞写 part。
+            let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
+            let mut view = entry.view.lock().await;
+            if entry.wanted_pause.load(Ordering::SeqCst)
+                && (view.status.is_active() || view.status == TaskStatus::Queued)
+            {
+                view.status = TaskStatus::Paused;
+            }
+            view.downloaded_bytes = entry.downloaded.load(Ordering::Relaxed);
+            view.segments = entry.segments.lock().clone();
+            view.speed_bps = 0;
+            view.eta_seconds = None;
         }
-        let mut view = entry.view.lock().await;
-        if view.status.is_active() || view.status == TaskStatus::Queued {
-            view.status = TaskStatus::Paused;
-        }
-        // B2：手动暂停视为取消定时，清掉计划时间。
-        view.scheduled_at = None;
-        view.speed_bps = 0;
-        view.eta_seconds = None;
-        drop(view);
         self.emit_task(&entry).await;
         self.save().await;
     }
@@ -795,13 +849,16 @@ impl Engine {
 
     pub async fn retry(self: &Arc<Self>, id: &str) {
         let Some(entry) = self.get(id) else { return };
-        {
+        let save_path = {
             let mut view = entry.view.lock().await;
             view.error = None;
             view.status = TaskStatus::Paused;
             view.finished_at = None;
             view.scheduled_at = None;
-        }
+            PathBuf::from(&view.save_path)
+        };
+        // 失败时会释放路径占位，重试前重新占用以防新任务撞写同一路径。
+        self.reserve_path(&save_path);
         // If the previous attempt never got a byte, segments may be stale.
         if entry.downloaded.load(Ordering::Relaxed) == 0 {
             entry.segments.lock().clear();
@@ -828,16 +885,17 @@ impl Engine {
             .get(id)
             .ok_or_else(|| EngineError::message("未找到对应任务"))?;
 
-        // 若任务仍在运行，先取消当前 runner，防止旧连接继续写盘。
-        if let Some(token) = entry.cancel.lock().await.take() {
-            token.cancel();
-        }
-
+        // 与 spawn_runner/pause 保持一致锁顺序：先 cancel 后 view。
         let (snapshot, can_resume) = {
+            let mut cancel = entry.cancel.lock().await;
+            if let Some(token) = cancel.take() {
+                token.cancel();
+            }
             let mut view = entry.view.lock().await;
             if view.status == TaskStatus::Completed {
                 return Err(EngineError::message("任务已完成，无需更换链接"));
             }
+            *entry.url.write() = trimmed.to_string();
             view.url = trimmed.to_string();
             view.domain = parsed.host_str().unwrap_or("").to_string();
             view.error = None;
@@ -1093,9 +1151,13 @@ impl Engine {
             };
 
             let mut view = entry.view.lock().await;
+            let prev_bytes = view.downloaded_bytes;
+            let prev_speed = view.speed_bps;
+            let prev_eta = view.eta_seconds;
+            let active = view.status.is_active();
             view.downloaded_bytes = bytes;
             view.segments = entry.segments.lock().clone();
-            if view.status.is_active() {
+            if active {
                 any_active = true;
                 if !is_media {
                     view.speed_bps = speed;
@@ -1107,9 +1169,14 @@ impl Engine {
                 view.speed_bps = 0;
                 view.eta_seconds = None;
             }
-            let snapshot = view.clone();
-            drop(view);
-            self.emit(EngineEvent::Task(snapshot));
+            let changed = view.downloaded_bytes != prev_bytes
+                || view.speed_bps != prev_speed
+                || view.eta_seconds != prev_eta;
+            if active || changed {
+                let snapshot = view.clone();
+                drop(view);
+                self.emit(EngineEvent::Task(snapshot));
+            }
         }
 
         if any_active {

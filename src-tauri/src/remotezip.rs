@@ -133,10 +133,13 @@ impl HttpRangeReader {
                     .send()
                     .await
                     .map_err(|e| io::Error::new(io::ErrorKind::Other, e.to_string()))?;
-                if resp.status() != StatusCode::PARTIAL_CONTENT && !resp.status().is_success() {
+                if resp.status() != StatusCode::PARTIAL_CONTENT {
                     return Err(io::Error::new(
                         io::ErrorKind::Other,
-                        format!("Range 读取失败：HTTP {}", resp.status().as_u16()),
+                        format!(
+                            "服务器未按 Range 返回分片（HTTP {}），已中止远程 ZIP 读取",
+                            resp.status().as_u16()
+                        ),
                     ));
                 }
                 resp.bytes()

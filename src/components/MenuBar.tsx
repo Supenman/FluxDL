@@ -113,6 +113,14 @@ export function MenuBar() {
           danger: true,
           onClick: async () => {
             const ids = tasks.filter((t) => t.status === "completed").map((t) => t.id);
+            if (!ids.length) return;
+            const ok = await useStore.getState().askConfirm({
+              title: `清理 ${ids.length} 条已完成记录？`,
+              message: "仅从下载列表移出历史记录，已下载到本地的文件不会被删除。",
+              confirmText: "清理记录",
+              danger: true,
+            });
+            if (!ok) return;
             for (const id of ids) await backend.remove(id, false);
             pushToast(`已清理 ${ids.length} 条已完成记录`, "info");
           },
@@ -160,7 +168,10 @@ export function MenuBar() {
           },
         },
         { sep: true },
-        { label: "选项与队列设置…", onClick: () => setView("settings") },
+        {
+          label: "选项与队列设置…",
+          onClick: () => useStore.getState().openSettings("rules"),
+        },
       ],
     },
     {
@@ -207,8 +218,14 @@ export function MenuBar() {
       id: "help",
       label: "帮助",
       items: [
-        { label: "检查更新与工具状态…", onClick: () => setView("settings") },
-        { label: "关于 FluxDL", onClick: () => setView("settings") },
+        {
+          label: "检查更新与工具状态…",
+          onClick: () => useStore.getState().openSettings("tools"),
+        },
+        {
+          label: "关于 FluxDL",
+          onClick: () => useStore.getState().openSettings("tools", "about-fluxdl"),
+        },
       ],
     },
   ];

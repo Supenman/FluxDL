@@ -3,6 +3,7 @@ import { Clipboard, Download, Loader2, X, Settings2 } from "lucide-react";
 import { useStore } from "../store";
 import { backend } from "../lib/backend";
 import { isMediaUrl } from "../lib/format";
+import { matchSiteRule, readSiteRules } from "../lib/siteRules";
 
 export function ClipboardOffer() {
   const url = useStore((s) => s.clipboardOffer);
@@ -19,10 +20,13 @@ export function ClipboardOffer() {
   const quickAdd = async () => {
     setBusy(true);
     try {
+      const rule = matchSiteRule(url, readSiteRules());
       const result = await backend.addTasks([url], kind, {
         saveDir: settings.saveDir,
-        connections: kind === "media" ? 1 : settings.connections,
-        speedLimit: null,
+        connections: kind === "media" ? 1 : (rule?.connections ?? settings.connections),
+        speedLimit: rule?.speedLimit ?? null,
+        referer: rule?.referer || null,
+        userAgent: rule?.userAgent || null,
       });
       if (result.tasks.length) {
         pushToast("已加入下载队列", "success");

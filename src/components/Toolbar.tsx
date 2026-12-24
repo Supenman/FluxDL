@@ -100,13 +100,21 @@ export function Toolbar() {
 
   const deleteCompleted = async () => {
     const ids = tasks.filter((t) => t.status === "completed").map((t) => t.id);
+    if (!ids.length) {
+      pushToast("没有已完成的任务", "info");
+      return;
+    }
+    const ok = await useStore.getState().askConfirm({
+      title: `清理 ${ids.length} 条已完成记录？`,
+      message: "仅从下载列表移出历史记录，已下载到本地的文件不会被删除。",
+      confirmText: "清理记录",
+      danger: true,
+    });
+    if (!ok) return;
     for (const id of ids) {
       await backend.remove(id, false);
     }
-    pushToast(
-      ids.length ? `已清理 ${ids.length} 条完成记录（文件保留）` : "没有已完成的任务",
-      "info",
-    );
+    pushToast(`已清理 ${ids.length} 条完成记录（文件保留）`, "info");
   };
 
   return (
@@ -190,7 +198,7 @@ export function Toolbar() {
         <button
           type="button"
           className="idm-tb-btn tone-queue"
-          onClick={() => setView("settings")}
+          onClick={() => useStore.getState().openSettings("rules")}
           title="管理下载队列与定时计划"
         >
           <Layers size={22} strokeWidth={1.7} />

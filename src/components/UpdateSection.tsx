@@ -542,8 +542,13 @@ export function AppVersionPicker() {
 
   const switchTo = async () => {
     if (!selected || busy) return;
-    if (isRollback && !window.confirm(`回退到 ${selected}？程序会重启，当前 ${list?.active} 仍保留在版本库里，随时可以切回来。`)) {
-      return;
+    if (isRollback) {
+      const ok = await useStore.getState().askConfirm({
+        title: `回退到 ${selected}？`,
+        message: `程序将自动重启切换版本。当前 ${list?.active} 仍保留在版本库里，随时可以切回来。`,
+        confirmText: "确认回退",
+      });
+      if (!ok) return;
     }
     setBusy(true);
     try {
@@ -558,6 +563,13 @@ export function AppVersionPicker() {
 
   const remove = async () => {
     if (!selected || busy) return;
+    const ok = await useStore.getState().askConfirm({
+      title: `删除本地版本 ${selected}？`,
+      message: "删除后将无法离线直接回退到该版本，需要时可重新下载。",
+      confirmText: "删除版本",
+      danger: true,
+    });
+    if (!ok) return;
     setBusy(true);
     try {
       const message = await backend.deleteAppVersion(selected);

@@ -48,6 +48,12 @@ export function GlobalSpeedChart() {
           active += 1;
         }
       }
+      if (active === 0 && speed === 0 && collapsed) {
+        setInstant((prev) => (prev === 0 ? prev : 0));
+        setActiveCount((prev) => (prev === 0 ? prev : 0));
+        setSeries((prev) => (prev.samples.length === 0 ? prev : EMPTY));
+        return;
+      }
       setInstant(speed);
       setActiveCount(active);
       setSeries((prev) => {
@@ -56,7 +62,7 @@ export function GlobalSpeedChart() {
       });
     }, 500);
     return () => window.clearInterval(id);
-  }, []);
+  }, [collapsed]);
 
   const toggle = () => {
     setCollapsed((prev) => {

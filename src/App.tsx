@@ -20,6 +20,7 @@ import { SettingsPage } from "./components/SettingsPage";
 import { Toasts } from "./components/Toasts";
 import { ClipboardOffer } from "./components/ClipboardOffer";
 import { PowerActionBanner } from "./components/PowerActionBanner";
+import { ConfirmDialog } from "./components/ConfirmDialog";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { ApprovalBanner } from "./components/ApprovalBanner";
 import { ProgressWindow } from "./components/ProgressWindow";
@@ -218,22 +219,34 @@ export function App() {
       } else if (mod && event.key === "0") {
         event.preventDefault();
         state.setUiScale(1);
-      } else if (event.key === "/" && !typing && !state.commandOpen) {
-        // /：聚焦搜索框（与工具栏提示一致）
-        const search = document.querySelector<HTMLInputElement>('input[aria-label="搜索任务"]');
+      } else if (event.key === "/" && !typing && !state.commandOpen && !state.confirmDialog) {
+        // /：聚焦搜索框（与工具栏 aria-label 一致）
+        const search = document.querySelector<HTMLInputElement>(
+          'input[aria-label="查找任务"], input[aria-label="搜索任务"]',
+        );
         if (search) {
           event.preventDefault();
           search.focus();
           search.select();
         }
-      } else if (event.code === "Space" && !typing && !state.commandOpen && !state.newTaskOpen) {
-        // 空格：切换选中任务的 暂停/继续（与列表焦点导航配套）
-        const id = state.selectedId;
+      } else if (
+        event.code === "Space" &&
+        !typing &&
+        !state.commandOpen &&
+        !state.newTaskOpen &&
+        !state.progressId &&
+        !state.confirmDialog
+      ) {
+        // 空格：切换当前选中或列表焦点任务的 暂停/继续
+        const id = state.selectedId ?? state.focusedId;
         if (!id) return;
         const task = state.tasks.find((t) => t.id === id);
         if (!task) return;
         event.preventDefault();
-        const active = task.status === "downloading" || task.status === "connecting";
+        const active =
+          task.status === "downloading" ||
+          task.status === "connecting" ||
+          task.status === "queued";
         void (active ? backend.pause(id) : task.pendingApproval ? backend.approve(id) : backend.resume(id))
           .catch((e) => state.pushToast(String(e), "error"));
       }
@@ -339,6 +352,7 @@ export function App() {
       <Toasts />
       <ClipboardOffer />
       <PowerActionBanner />
+      <ConfirmDialog />
       {dragging && (
         <div className="drop-overlay">
           <div className="drop-card">

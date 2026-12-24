@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Power, X } from "lucide-react";
 import { useStore } from "../store";
 import { backend } from "../lib/backend";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import type { PowerAction } from "../lib/types";
 
 const ACTION_LABELS: Record<Exclude<PowerAction, "none">, string> = {
@@ -20,7 +21,11 @@ export function PowerActionBanner() {
 
   const prevActiveRef = useRef(0);
   const prevCompletedRef = useRef(0);
+  const cardRef = useRef<HTMLDivElement>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+
+  const dialogOpen = countdown !== null && powerAction !== "none";
+  useFocusTrap(dialogOpen, cardRef);
 
   const activeCount = tasks.filter(
     (t) => t.status === "downloading" || t.status === "connecting" || t.status === "queued",
@@ -45,6 +50,21 @@ export function PowerActionBanner() {
   }, [activeCount, completedCount, powerAction, countdown]);
 
   useEffect(() => {
+    if (!dialogOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setCountdown(null);
+        setPowerAction("none");
+        pushToast("已取消完成后自动动作", "info");
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [dialogOpen, setPowerAction, pushToast]);
+
+  useEffect(() => {
     if (countdown === null || powerAction === "none") return;
     if (countdown <= 0) {
       const action = powerAction;
@@ -61,13 +81,13 @@ export function PowerActionBanner() {
     return () => window.clearTimeout(timer);
   }, [countdown, powerAction, setPowerAction, pushToast]);
 
-  if (countdown === null || powerAction === "none") return null;
+  if (!dialogOpen) return null;
 
   const label = ACTION_LABELS[powerAction];
 
   return (
     <div className="power-countdown-backdrop" role="alertdialog" aria-modal="true" aria-label="下载完成倒计时">
-      <div className="power-countdown-card">
+      <div ref={cardRef} className="power-countdown-card">
         <div className="power-countdown-head">
           <Power size={18} />
           <h3>所有下载已完成</h3>

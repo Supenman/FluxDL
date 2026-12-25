@@ -77,18 +77,19 @@ export function Sidebar() {
   const onResizeStart = (e: React.PointerEvent) => {
     e.preventDefault();
     dragRef.current = { startX: e.clientX, startW: width };
+    let latest = width;
     const move = (ev: PointerEvent) => {
       const cur = dragRef.current;
       if (!cur) return;
-      const next = Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, cur.startW + (ev.clientX - cur.startX)));
-      setWidth(next);
+      latest = Math.min(WIDTH_MAX, Math.max(WIDTH_MIN, cur.startW + (ev.clientX - cur.startX)));
+      setWidth(latest);
     };
     const up = () => {
       dragRef.current = null;
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
       try {
-        localStorage.setItem(WIDTH_KEY, String(width));
+        localStorage.setItem(WIDTH_KEY, String(latest));
       } catch {
         // ignore
       }
@@ -99,7 +100,10 @@ export function Sidebar() {
 
   const counts = useMemo(() => {
     const active = tasks.filter(
-      (t) => t.status === "downloading" || t.status === "connecting",
+      (t) =>
+        t.status === "downloading" ||
+        t.status === "connecting" ||
+        t.status === "queued",
     ).length;
     const byCat = { video: 0, document: 0, archive: 0, other: 0 };
     for (const t of tasks) byCat[fileCategory(t)] += 1;
@@ -139,7 +143,7 @@ export function Sidebar() {
         onClick={() => selectFilter(id)}
         aria-current={active ? "true" : undefined}
       >
-        <Icon size={17} className="nav-icon" />
+        <Icon size={15} className="nav-icon" />
         <span className="nav-text">{label}</span>
         {count > 0 && <span className="nav-count">{count}</span>}
       </button>
@@ -148,7 +152,6 @@ export function Sidebar() {
 
   return (
     <aside className="sidebar sidebar-idm" style={{ width }}>
-      <div className="idm-cat-head">分类</div>
       <nav className="nav idm-tree-nav" aria-label="下载分类目录树">
         <div className="nav-tree-row">
           <button

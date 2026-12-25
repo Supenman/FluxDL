@@ -1,7 +1,8 @@
 import { useMemo, useEffect, useState, useRef, useCallback } from "react";
 import { useStore, sortTasks, taskMatchesFilter } from "../store";
+import { backend } from "../lib/backend";
 import { queueOfTask } from "../lib/queues";
-import type { TaskStatus } from "../lib/types";
+import type { Task, TaskStatus } from "../lib/types";
 import { TaskRow } from "./TaskRow";
 import { TaskTable } from "./TaskTable";
 import { EmptyState } from "./EmptyState";
@@ -25,6 +26,8 @@ export function TaskList() {
   const selectedId = useStore((s) => s.selectedId);
   const focusedId = useStore((s) => s.focusedId);
   const select = useStore((s) => s.select);
+  const setFocus = useStore((s) => s.setFocus);
+  const pushToast = useStore((s) => s.pushToast);
   const compact = useStore((s) => s.compact);
   const viewMode = useStore((s) => s.viewMode);
   const queues = useStore((s) => s.queues);
@@ -69,6 +72,7 @@ export function TaskList() {
     setMultiSelected(new Set(filtered.map((t) => t.id)));
   }, [filtered]);
 
+  /** IDM 直觉：单击仅高亮选中行，不弹遮罩抽屉，方便紧接着操作顶部工具栏或快捷键。 */
   const handleRowSelect = useCallback(
     (id: string, event?: React.MouseEvent) => {
       const isCtrl = Boolean(event && (event.ctrlKey || event.metaKey));
@@ -82,6 +86,7 @@ export function TaskList() {
         if (from >= 0 && to >= 0) {
           const [lo, hi] = from <= to ? [from, to] : [to, from];
           setMultiSelected(new Set(ids.slice(lo, hi + 1)));
+          setFocus(id);
           return;
         }
       }
@@ -89,14 +94,16 @@ export function TaskList() {
       if (isCtrl) {
         setMultiSelected((prev) => {
           const next = new Set(prev);
-          if (next.size === 0 && selectedId && selectedId !== id) {
-            next.add(selectedId);
+          const base = focusedId ?? selectedId;
+          if (next.size === 0 && base && base !== id) {
+            next.add(base);
           }
           if (next.has(id)) next.delete(id);
           else next.add(id);
           return next;
         });
         anchorRef.current = id;
+        setFocus(id);
         return;
       }
 
@@ -104,9 +111,22 @@ export function TaskList() {
         setMultiSelected(new Set());
       }
       anchorRef.current = id;
-      select(selectedId === id ? null : id);
+      setFocus(id);
     },
-    [filtered, focusedId, selectedId, multiSelected.size, select],
+    [filtered, focusedId, selectedId, multiSelected.size, setFocus],
+  );
+
+  /** IDM 直觉：双击已完成任务直接打开文件，未完成任务打开详情与进度面板。 */
+  const handleRowOpen = useCallback(
+    (task: Task) => {
+      setFocus(task.id);
+      if (task.status === "completed") {
+        void backend.openFile(task.savePath).catch((err) => pushToast(String(err), "error"));
+      } else {
+        select(task.id);
+      }
+    },
+    [pushToast, select, setFocus],
   );
 
   // 拖拽重排：把当前可见顺序里的两个 id 换位，写入持久化顺序并切到手动排序。
@@ -125,15 +145,22 @@ export function TaskList() {
   };
   const { rowProps, dragOverId, draggingId } = useDragReorder({ enabled: canDrag, onReorder });
 
-  // 键盘导航：↑/↓ 只在筛选结果中移动「焦点行」，按 Enter 才打开详情抽屉。
-  // 焦点与选中分离后，浏览列表不会不停弹抽屉遮盖内容，也符合 IDM/资源管理器的直觉。
-  // 输入框聚焦、命令面板、新建弹窗、右键菜单打开时不接管，避免与打字冲突。
+  // 键盘导航：↑/↓ 移动选中行，Enter 按 IDM 直觉打开文件/详情，Delete 移出选中任务（保留磁盘文件）。
+  // 输入框、命令面板、新建弹窗、确认弹窗、详情抽屉、独立进度窗或右键菜单打开时不接管。
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       const state = useStore.getState();
-      if (state.commandOpen || state.newTaskOpen) return;
+      if (
+        state.commandOpen ||
+        state.newTaskOpen ||
+        state.confirmDialog ||
+        state.progressId ||
+        state.selectedId
+      ) {
+        return;
+      }
       if (document.querySelector(".context-menu")) return;
       const nav = ["ArrowDown", "ArrowUp", "Home", "End"];
       if (nav.includes(e.key)) {
@@ -166,16 +193,49 @@ export function TaskList() {
         setMultiSelected((prev) => (prev.size > 0 ? new Set() : prev));
         return;
       }
+      if (e.key === "Delete") {
+        const targets = visibleMultiIds.length > 0 ? visibleMultiIds : state.focusedId ? [state.focusedId] : [];
+        if (targets.length === 0) return;
+        e.preventDefault();
+        void (async () => {
+          if (targets.length > 1) {
+            const ok = await state.askConfirm({
+              title: `移出 ${targets.length} 个选中任务？`,
+              message: "仅从下载列表移出，已下载到本地的文件不会被删除。",
+              confirmText: "移出任务",
+              danger: true,
+            });
+            if (!ok) return;
+          }
+          try {
+            for (const id of targets) {
+              await backend.remove(id, false);
+            }
+            setMultiSelected(new Set());
+            state.pushToast(
+              targets.length > 1
+                ? `已移出 ${targets.length} 个任务（文件保留）`
+                : "已移出选中任务（文件保留）",
+              "info",
+            );
+          } catch (err) {
+            state.pushToast(String(err), "error");
+          }
+        })();
+        return;
+      }
       if (e.key === "Enter") {
         const id = state.focusedId;
         if (!id) return;
+        const task = filtered.find((t) => t.id === id);
+        if (!task) return;
         e.preventDefault();
-        state.select(state.selectedId === id ? null : id);
+        handleRowOpen(task);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [filtered]);
+  }, [filtered, visibleMultiIds, handleRowOpen]);
 
   if (tasks.length === 0) {
     return <EmptyState mode="empty" />;
@@ -207,6 +267,7 @@ export function TaskList() {
           multiSelected={multiSelected}
           focusedId={focusedId}
           onSelect={handleRowSelect}
+          onOpen={handleRowOpen}
           onContextMenu={openMenu}
           rowProps={rowProps}
           dragOverId={dragOverId}
@@ -230,6 +291,7 @@ export function TaskList() {
             multiSelected={multiSelected.has(task.id)}
             focused={focusedId === task.id}
             onSelect={(event) => handleRowSelect(task.id, event)}
+            onOpen={() => handleRowOpen(task)}
             onContextMenu={openMenu}
             {...rowProps(task.id)}
             isDragOver={dragOverId === task.id}
@@ -260,8 +322,10 @@ export function TaskList() {
                 task={task}
                 compact={compact}
                 selected={selectedId === task.id}
+                multiSelected={multiSelected.has(task.id)}
                 focused={focusedId === task.id}
-                onSelect={() => select(selectedId === task.id ? null : task.id)}
+                onSelect={(event) => handleRowSelect(task.id, event)}
+                onOpen={() => handleRowOpen(task)}
                 onContextMenu={openMenu}
               />
             ))}

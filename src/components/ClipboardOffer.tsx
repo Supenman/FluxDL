@@ -1,9 +1,12 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Clipboard, Download, Loader2, X, Settings2 } from "lucide-react";
 import { useStore } from "../store";
 import { backend } from "../lib/backend";
-import { isMediaUrl } from "../lib/format";
+import { cx, isMediaUrl } from "../lib/format";
 import { matchSiteRule, readSiteRules } from "../lib/siteRules";
+
+const AUTO_DISMISS_MS = 12_000;
+const EXIT_MS = 180;
 
 export function ClipboardOffer() {
   const url = useStore((s) => s.clipboardOffer);
@@ -12,12 +15,66 @@ export function ClipboardOffer() {
   const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
   const pushToast = useStore((s) => s.pushToast);
   const [busy, setBusy] = useState(false);
+  const [exiting, setExiting] = useState(false);
+
+  const remainingRef = useRef<number>(AUTO_DISMISS_MS);
+  const startedAtRef = useRef<number>(0);
+  const timerRef = useRef<number | null>(null);
+  const exitTimerRef = useRef<number | null>(null);
+
+  const clearTimers = useCallback(() => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (exitTimerRef.current !== null) {
+      window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissSmooth = useCallback(() => {
+    clearTimers();
+    setExiting(true);
+    exitTimerRef.current = window.setTimeout(() => {
+      setExiting(false);
+      setOffer(null);
+    }, EXIT_MS);
+  }, [clearTimers, setOffer]);
+
+  const startTimer = useCallback(() => {
+    if (busy) return;
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    startedAtRef.current = Date.now();
+    timerRef.current = window.setTimeout(dismissSmooth, remainingRef.current);
+  }, [busy, dismissSmooth]);
+
+  const pauseTimer = useCallback(() => {
+    if (timerRef.current === null) return;
+    window.clearTimeout(timerRef.current);
+    timerRef.current = null;
+    const elapsed = Date.now() - startedAtRef.current;
+    remainingRef.current = Math.max(1500, remainingRef.current - elapsed);
+  }, []);
+
+  useEffect(() => {
+    if (!url) {
+      clearTimers();
+      setExiting(false);
+      return;
+    }
+    setExiting(false);
+    remainingRef.current = AUTO_DISMISS_MS;
+    startTimer();
+    return clearTimers;
+  }, [url, startTimer, clearTimers]);
 
   if (!url) return null;
 
   const kind = isMediaUrl(url) ? "media" : "http";
 
   const quickAdd = async () => {
+    clearTimers();
     setBusy(true);
     try {
       const rule = matchSiteRule(url, readSiteRules());
@@ -49,7 +106,11 @@ export function ClipboardOffer() {
   };
 
   return (
-    <div className="clipboard-offer">
+    <div
+      className={cx("clipboard-offer", exiting && "is-exiting")}
+      onMouseEnter={pauseTimer}
+      onMouseLeave={startTimer}
+    >
       <span className="clipboard-offer-icon">
         <Clipboard size={15} />
       </span>
@@ -67,6 +128,7 @@ export function ClipboardOffer() {
         <button
           className="ghost-button small"
           onClick={() => {
+            clearTimers();
             setNewTaskOpen(true, url);
             setOffer(null);
           }}
@@ -77,7 +139,7 @@ export function ClipboardOffer() {
         </button>
         <button
           className="icon-button"
-          onClick={() => setOffer(null)}
+          onClick={dismissSmooth}
           aria-label="忽略"
           title="忽略"
         >

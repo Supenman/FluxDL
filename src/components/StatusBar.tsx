@@ -50,7 +50,9 @@ export function StatusBar() {
   const setSettings = useStore((s) => s.setSettings);
   const pushToast = useStore((s) => s.pushToast);
   const selectedId = useStore((s) => s.selectedId);
-  const selected = selectedId ? tasks.find((t) => t.id === selectedId) : undefined;
+  const focusedId = useStore((s) => s.focusedId);
+  const targetId = selectedId ?? focusedId;
+  const selected = targetId ? tasks.find((t) => t.id === targetId) : undefined;
 
   const powerAction = useStore((s) => s.powerAction);
   const setPowerAction = useStore((s) => s.setPowerAction);
@@ -114,6 +116,18 @@ export function StatusBar() {
     }
   };
 
+  const toggleClipboardWatch = async () => {
+    const next = !settings.clipboardWatch;
+    setSettings({ clipboardWatch: next });
+    try {
+      await backend.setClipboardWatch(next);
+      pushToast(next ? "已开启剪贴板监听" : "已关闭剪贴板监听", "info");
+    } catch (error) {
+      setSettings({ clipboardWatch: !next });
+      pushToast(String(error), "error");
+    }
+  };
+
   const applySnooze = (mode: NotificationSnoozeMode, label: string) => {
     setNotificationSnooze(mode);
     setSnoozed(isNotificationSnoozed());
@@ -141,16 +155,21 @@ export function StatusBar() {
         {selected && (
           <>
             <span className="status-divider" />
-            <span className="status-item" title={selected.filename}>
+            <span className="status-item status-selected" title={selected.filename}>
               已选中 · {selected.filename}
             </span>
           </>
         )}
         <span className="status-divider" />
-        <span className="status-item dim">
+        <button
+          type="button"
+          className={`status-item status-toggle${settings.clipboardWatch ? " is-on" : " dim"}`}
+          onClick={() => void toggleClipboardWatch()}
+          title="点击一键开启或关闭剪贴板链接监听"
+        >
           <Clipboard size={12} />
           剪贴板监听{settings.clipboardWatch ? "已开启" : "已关闭"}
-        </span>
+        </button>
       </div>
       <div className="status-right" ref={menuHostRef}>
         <div className="status-popover-wrap">

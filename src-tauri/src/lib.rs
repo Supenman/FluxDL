@@ -21,6 +21,8 @@ use capture_guard::CAPTURE_PORT;
 struct AppState {
     engine: Arc<Engine>,
     clipboard_enabled: Arc<AtomicBool>,
+    window_state: std::sync::Mutex<Option<SavedWindowState>>,
+    window_state_path: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -1508,60 +1510,133 @@ fn start_clipboard_watcher(app: AppHandle, enabled: Arc<AtomicBool>) {
     });
 }
 
-/// 启动时把主窗口定位到主显示器工作区右下角（紧贴系统任务栏上方）。
-fn place_window_bottom_right(window: &tauri::WebviewWindow) {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else {
-        return;
-    };
-    let work = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let Ok(outer) = window.outer_size() else {
-        return;
-    };
-    let margin_right = (8.0 * scale).round() as i32;
-    let x = work.position.x + (work.size.width as i32) - (outer.width as i32) - margin_right;
-    let y = work.position.y + (work.size.height as i32) - (outer.height as i32);
-    let _ = window.set_position(tauri::PhysicalPosition::new(
-        x.max(work.position.x),
-        y.max(work.position.y),
-    ));
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SavedWindowState {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    #[serde(default)]
+    maximized: bool,
 }
 
-/// 拖动主窗口靠近屏幕底部任务栏上方（约 24px 吸附带）时，自动将底边吸附到任务栏上沿。
-fn snap_window_to_taskbar_top(
-    window: &tauri::Window,
-    pos: &tauri::PhysicalPosition<i32>,
-    snapping: &AtomicBool,
+/// 校验历史窗口矩形是否仍与当前至少一台显示器的可用工作区有足够重叠（>= 120x60 物理像素），
+/// 防止拔掉外接副屏后窗口落在不可见区域。
+fn window_bounds_visible_in(
+    state: &SavedWindowState,
+    work_areas: &[(i32, i32, u32, u32)],
+) -> bool {
+    if state.width < 600 || state.height < 400 || state.width > 16_000 || state.height > 16_000 {
+        return false;
+    }
+    let x1 = state.x as i64;
+    let y1 = state.y as i64;
+    let x2 = x1 + state.width as i64;
+    let y2 = y1 + state.height as i64;
+    work_areas.iter().any(|&(mx, my, mw, mh)| {
+        let mx1 = mx as i64;
+        let my1 = my as i64;
+        let mx2 = mx1 + mw as i64;
+        let my2 = my1 + mh as i64;
+        let overlap_w = x2.min(mx2) - x1.max(mx1);
+        let overlap_h = y2.min(my2) - y1.max(my1);
+        overlap_w >= 120 && overlap_h >= 60 && y1 >= my1 - 40
+    })
+}
+
+fn load_window_state(path: &Path) -> Option<SavedWindowState> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<SavedWindowState>(&raw).ok()
+}
+
+fn save_window_state(path: &Path, state: &SavedWindowState) {
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json).is_ok() {
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::write(path, &json);
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+fn restore_or_center_main_window(
+    window: &tauri::WebviewWindow,
+    saved: Option<&SavedWindowState>,
 ) {
-    if window.label() != "main" || window.is_maximized().unwrap_or(false) {
+    let work_areas: Vec<(i32, i32, u32, u32)> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let w = m.work_area();
+            (w.position.x, w.position.y, w.size.width, w.size.height)
+        })
+        .collect();
+
+    if let Some(state) = saved.filter(|s| window_bounds_visible_in(s, &work_areas)) {
+        let _ = window.set_size(tauri::PhysicalSize::new(
+            state.width.max(900),
+            state.height.max(600),
+        ));
+        let _ = window.set_position(tauri::PhysicalPosition::new(state.x, state.y));
+        if state.maximized {
+            let _ = window.maximize();
+        }
+    } else {
+        let _ = window.center();
+    }
+}
+
+fn capture_main_window_state(window: &tauri::Window) {
+    if window.label() != "main" {
         return;
     }
-    if snapping.load(Ordering::Relaxed) {
+    if window.is_minimized().unwrap_or(false) {
         return;
     }
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
-    let Some(monitor) = monitor else {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let app = window.app_handle();
+    let state = app.state::<AppState>();
+    let Ok(mut slot) = state.window_state.lock() else {
         return;
     };
-    let work = monitor.work_area();
-    let Ok(outer) = window.outer_size() else {
+    if maximized {
+        if let Some(existing) = slot.as_mut() {
+            existing.maximized = true;
+        } else if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+            if size.width >= 600 && size.height >= 400 {
+                *slot = Some(SavedWindowState {
+                    x: pos.x,
+                    y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                    maximized: true,
+                });
+            }
+        }
         return;
-    };
-    let snap_px = (24.0 * monitor.scale_factor()).round() as i32;
-    let target_y = work.position.y + (work.size.height as i32) - (outer.height as i32);
-    if (pos.y - target_y).abs() <= snap_px && pos.y != target_y {
-        snapping.store(true, Ordering::Relaxed);
-        let _ = window.set_position(tauri::PhysicalPosition::new(pos.x, target_y));
-        snapping.store(false, Ordering::Relaxed);
+    }
+    if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+        if size.width >= 600 && size.height >= 400 {
+            *slot = Some(SavedWindowState {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+                maximized: false,
+            });
+        }
+    }
+}
+
+fn flush_window_state(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let snapshot = state.window_state.lock().ok().and_then(|g| g.clone());
+    if let Some(saved) = snapshot {
+        save_window_state(&state.window_state_path, &saved);
     }
 }
 
@@ -1572,8 +1647,6 @@ pub fn run() {
     if try_focus_existing_instance() {
         std::process::exit(0);
     }
-    let bottom_snapping = Arc::new(AtomicBool::new(false));
-    let snap_flag = bottom_snapping.clone();
     tauri::Builder::default()
         // macOS 用 LaunchAgent（比 AppleScript 稳定）；args 传 None，
         // 自启时就是一次普通的冷启动，不需要额外命令行参数。
@@ -1627,10 +1700,15 @@ pub fn run() {
                 engine.options().clipboard_watch,
             ));
 
+            let window_state_path = data_dir.join("window-state.json");
+            let saved_window = load_window_state(&window_state_path);
+
             let capture_engine = engine.clone();
             app.manage(AppState {
                 engine,
                 clipboard_enabled: clipboard_enabled.clone(),
+                window_state: std::sync::Mutex::new(saved_window.clone()),
+                window_state_path,
             });
             start_capture_server(capture_engine.clone(), app.handle().clone());
 
@@ -1652,7 +1730,7 @@ pub fn run() {
             build_tray(app.handle())?;
 
             if let Some(window) = app.get_webview_window("main") {
-                place_window_bottom_right(&window);
+                restore_or_center_main_window(&window, saved_window.as_ref());
                 let _ = window.show();
             }
 
@@ -1665,15 +1743,17 @@ pub fn run() {
         .on_window_event(move |window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
+                    capture_main_window_state(window);
                     let app = window.app_handle();
+                    flush_window_state(app);
                     if app.state::<AppState>().engine.options().close_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
                     }
                 }
             }
-            WindowEvent::Moved(pos) => {
-                snap_window_to_taskbar_top(window, pos, &snap_flag);
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                capture_main_window_state(window);
             }
             _ => {}
         })
@@ -1732,6 +1812,7 @@ pub fn run() {
         .expect("error while building FluxDL")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                flush_window_state(app);
                 let engine = app.state::<AppState>().engine.clone();
                 tauri::async_runtime::block_on(engine.save());
             }
@@ -1936,3 +2017,67 @@ mod autostart_tests {
         assert!(!has_install_marker(&nested.join("fluxdl.exe")));
     }
 }
+
+#[cfg(test)]
+mod window_state_tests {
+    use super::*;
+
+    #[test]
+    fn visibility_check_guards_disconnected_monitors_and_tiny_sizes() {
+        let primary = vec![(0, 0, 1920, 1040)];
+        let normal = SavedWindowState {
+            x: 200,
+            y: 120,
+            width: 1120,
+            height: 700,
+            maximized: false,
+        };
+        assert!(window_bounds_visible_in(&normal, &primary));
+
+        // 拔掉右侧副屏后坐标完全越界，必须回退居中
+        let offscreen = SavedWindowState {
+            x: 2100,
+            y: 100,
+            width: 1120,
+            height: 700,
+            maximized: false,
+        };
+        assert!(!window_bounds_visible_in(&offscreen, &primary));
+
+        // 标题栏超出屏幕上沿太多不可拖拽，回退居中
+        let above_top = SavedWindowState {
+            x: 100,
+            y: -120,
+            width: 1120,
+            height: 700,
+            maximized: false,
+        };
+        assert!(!window_bounds_visible_in(&above_top, &primary));
+
+        // 尺寸损坏过小，回退居中
+        let tiny = SavedWindowState {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 150,
+            maximized: false,
+        };
+        assert!(!window_bounds_visible_in(&tiny, &primary));
+    }
+
+    #[test]
+    fn window_state_roundtrips_through_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window-state.json");
+        let saved = SavedWindowState {
+            x: 160,
+            y: 90,
+            width: 1280,
+            height: 760,
+            maximized: true,
+        };
+        save_window_state(&path, &saved);
+        assert_eq!(load_window_state(&path), Some(saved));
+    }
+}
+

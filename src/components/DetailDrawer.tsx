@@ -81,17 +81,19 @@ export function DetailDrawer() {
     setChecksumResult(null);
   }, [selectedId]);
 
+  const drawerOpen = Boolean(task);
   useEffect(() => {
-    if (!task) return;
+    if (!drawerOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (useStore.getState().confirmDialog) return;
         if (confirmDelete) setConfirmDelete(false);
         else select(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [task, confirmDelete, select]);
+  }, [drawerOpen, confirmDelete, select]);
 
   if (!task) return null;
 

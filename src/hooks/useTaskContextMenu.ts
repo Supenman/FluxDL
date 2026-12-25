@@ -23,9 +23,8 @@ export function useTaskContextMenu() {
   const openMenu = useCallback((event: React.MouseEvent, task: Task) => {
     event.preventDefault();
     event.stopPropagation();
-    // 这里刻意不调用 select(task.id)：selectedId 会直接驱动详情抽屉，
-    // 右键就会弹出抽屉并用全屏遮罩压暗菜单。右键只负责「瞄准」哪个任务，
-    // 「查看详情」是菜单里的一项显式动作。
+    // 右键高亮目标行但不弹详情抽屉（详情通过双击或右键菜单「查看详情」打开）。
+    useStore.getState().setFocus(task.id);
     setMenu({ x: event.clientX, y: event.clientY, task });
   }, []);
 

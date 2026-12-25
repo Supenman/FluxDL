@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
-  CheckCircle2,
-  ChevronDown,
   Columns3,
+  ExternalLink,
   Filter,
+  FolderOpen,
   Globe,
+  Info,
   Pause,
   Play,
   RefreshCw,
@@ -49,6 +50,7 @@ interface TaskTableProps {
   multiSelected?: ReadonlySet<string>;
   focusedId?: string | null;
   onSelect: (id: string, event?: React.MouseEvent) => void;
+  onOpen?: (task: Task) => void;
   onContextMenu?: (event: React.MouseEvent, task: Task) => void;
   /** 拖拽排序：由 useDragReorder 摊到每个 tr 上 */
   rowProps?: (id: string) => import("../hooks/useDragReorder").DragRowProps;
@@ -56,13 +58,14 @@ interface TaskTableProps {
   draggingId?: string | null;
 }
 
-/** MDM 式多列数据表：列可显隐/排序/调宽/重排/过滤，配置持久化。原创实现。 */
+/** 现代 IDM 风格多列数据表：单击选中、双击打开文件/详情、无冗余工具条与竖网格线。 */
 export function TaskTable({
   tasks,
   selectedId,
   multiSelected,
   focusedId = null,
   onSelect,
+  onOpen,
   onContextMenu,
   rowProps,
   dragOverId = null,
@@ -70,6 +73,7 @@ export function TaskTable({
 }: TaskTableProps) {
   const sort = useStore((s) => s.sort);
   const setSort = useStore((s) => s.setSort);
+  const select = useStore((s) => s.select);
   const pushToast = useStore((s) => s.pushToast);
 
   const [cfg, setCfg] = useState<ColumnsConfig>(() => readColumnsConfig());
@@ -83,14 +87,21 @@ export function TaskTable({
     saveColumnsConfig(next);
   };
 
-  // 点击外部关闭列菜单
+  // 点击外部或 Esc 关闭列菜单
   useEffect(() => {
     if (!menuOpen) return;
     const onDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [menuOpen]);
 
   const cols = useMemo(() => visibleColumns(cfg), [cfg]);
@@ -98,7 +109,7 @@ export function TaskTable({
     () => filterByColumns(tasks, cfg, (t) => CATEGORY_LABEL[fileCategory(t)]),
     [tasks, cfg],
   );
-  const minTableWidth = cols.reduce((sum, c) => sum + cfg.states[c.key].width, 0) + 44;
+  const minTableWidth = cols.reduce((sum, c) => sum + cfg.states[c.key].width, 0) + 96;
 
   const headerClick = (col: ColumnDef) => {
     if (!col.sort) return;
@@ -161,10 +172,15 @@ export function TaskTable({
     pushToast("已恢复默认列布局", "info");
   };
 
-  const toggle = async (task: Task) => {
-    const active = task.status === "downloading" || task.status === "connecting";
+  const primaryAction = async (task: Task) => {
+    const active =
+      task.status === "downloading" ||
+      task.status === "connecting" ||
+      task.status === "queued";
     try {
-      if (active) {
+      if (task.status === "completed") {
+        await backend.openFile(task.savePath);
+      } else if (active) {
         await backend.pause(task.id);
         pushToast("已暂停", "info");
       } else if (task.pendingApproval) {
@@ -182,88 +198,30 @@ export function TaskTable({
     }
   };
 
+  const openFolder = async (task: Task) => {
+    try {
+      await backend.openPath(task.savePath);
+    } catch (error) {
+      pushToast(String(error), "error");
+    }
+  };
+
   const activeFilterCount = Object.values(cfg.filters).filter((v) => v && v.trim()).length;
-  // 有筛选值时强制展开筛选行，避免用户看不到自己已设的筛选条件而无法调整。
   const filtersVisible = showFilters || activeFilterCount > 0;
-  // 切换视图时收起筛选行，回到清爽的默认态。
   const toggleFilters = () => setShowFilters((v) => !v);
 
   return (
     <div className="task-table-shell">
-      <div className="table-toolbar">
-        <div className="table-toolbar-hint">
-          多列视图 · {rows.length} 项
-          {activeFilterCount > 0 && <span className="table-filter-badge">过滤 {activeFilterCount}</span>}
-        </div>
-        <div className="table-toolbar-tools">
-          <button
-            className={cx("table-tool-button", filtersVisible && "active")}
-            onClick={toggleFilters}
-            aria-expanded={filtersVisible}
-            title={filtersVisible ? "隐藏列筛选框" : "显示列筛选框"}
-          >
-            <Filter size={13} />
-            筛选
-          </button>
-          <div className="table-column-menu-wrap" ref={menuRef}>
-          <button
-            className={cx("table-tool-button", menuOpen && "active")}
-            onClick={() => setMenuOpen((v) => !v)}
-            aria-expanded={menuOpen}
-            title="自定义列"
-          >
-            <Columns3 size={13} />
-            列
-            <ChevronDown size={11} />
-          </button>
-          {menuOpen && (
-            <div className="table-column-menu" role="menu">
-              <div className="tcm-head">
-                <span>显示的列</span>
-                <button className="tcm-reset" onClick={resetColumns} title="恢复默认">
-                  <RotateCcw size={12} /> 默认
-                </button>
-              </div>
-              {COLUMN_DEFS.map((def) => {
-                const active = cfg.states[def.key]?.visible ?? def.defaultVisible;
-                return (
-                  <button
-                    key={def.key}
-                    className="tcm-item"
-                    role="menuitemcheckbox"
-                    aria-checked={active}
-                    disabled={!def.lockable}
-                    onClick={() => toggleColumn(def.key)}
-                  >
-                    <span className={cx("tcm-check", active && "on")}>
-                      {active && <Check size={11} />}
-                    </span>
-                    <span>{def.label}</span>
-                    {!def.lockable && <span className="tcm-lock">固定</span>}
-                  </button>
-                );
-              })}
-              {activeFilterCount > 0 && (
-                <button
-                  className="tcm-clear-filter"
-                  onClick={() => commit({ ...cfg, filters: {} })}
-                >
-                  清除全部过滤
-                </button>
-              )}
-            </div>
-          )}
-          </div>
-        </div>
-      </div>
-
       <div className="task-table-wrap">
         <table className="task-table" style={{ minWidth: minTableWidth }}>
           <colgroup>
             {cols.map((c) => (
-              <col key={c.key} style={{ width: cfg.states[c.key].width }} />
+              <col
+                key={c.key}
+                style={c.key === "name" ? { minWidth: cfg.states[c.key].width } : { width: cfg.states[c.key].width }}
+              />
             ))}
-            <col style={{ width: 44 }} />
+            <col style={{ width: 96 }} />
           </colgroup>
           <thead>
             <tr>
@@ -292,7 +250,9 @@ export function TaskTable({
                     aria-sort={sorted ? (sort === "recent" ? "none" : "descending") : "none"}
                     draggable={col.key !== "name"}
                     onDragStart={() => setDragKey(col.key)}
-                    onDragOver={(e) => { if (dragKey) e.preventDefault(); }}
+                    onDragOver={(e) => {
+                      if (dragKey) e.preventDefault();
+                    }}
                     onDrop={() => onDropColumn(col.key)}
                     onDragEnd={() => setDragKey(null)}
                     title={col.sort ? `按${col.label}排序 · 可拖动调整列序` : undefined}
@@ -324,14 +284,76 @@ export function TaskTable({
                   </th>
                 );
               })}
-              <th className="col-actions" aria-label="操作" />
+              <th className="col-actions" aria-label="表格操作与列设置">
+                <div className="th-tools" ref={menuRef}>
+                  <button
+                    type="button"
+                    className={cx("th-tool-btn", filtersVisible && "active")}
+                    onClick={toggleFilters}
+                    aria-expanded={filtersVisible}
+                    title={filtersVisible ? "隐藏列筛选" : "展开列筛选"}
+                  >
+                    <Filter size={12} />
+                    {activeFilterCount > 0 && <span className="th-tool-dot" />}
+                  </button>
+                  <button
+                    type="button"
+                    className={cx("th-tool-btn", menuOpen && "active")}
+                    onClick={() => setMenuOpen((v) => !v)}
+                    aria-expanded={menuOpen}
+                    title="自定义显示列"
+                  >
+                    <Columns3 size={12} />
+                  </button>
+                  {menuOpen && (
+                    <div className="table-column-menu" role="menu">
+                      <div className="tcm-head">
+                        <span>显示的列</span>
+                        <button className="tcm-reset" onClick={resetColumns} title="恢复默认">
+                          <RotateCcw size={12} /> 默认
+                        </button>
+                      </div>
+                      {COLUMN_DEFS.map((def) => {
+                        const active = cfg.states[def.key]?.visible ?? def.defaultVisible;
+                        return (
+                          <button
+                            key={def.key}
+                            className="tcm-item"
+                            role="menuitemcheckbox"
+                            aria-checked={active}
+                            disabled={!def.lockable}
+                            onClick={() => toggleColumn(def.key)}
+                          >
+                            <span className={cx("tcm-check", active && "on")}>
+                              {active && <Check size={11} />}
+                            </span>
+                            <span>{def.label}</span>
+                            {!def.lockable && <span className="tcm-lock">固定</span>}
+                          </button>
+                        );
+                      })}
+                      {activeFilterCount > 0 && (
+                        <button
+                          className="tcm-clear-filter"
+                          onClick={() => commit({ ...cfg, filters: {} })}
+                        >
+                          清除全部过滤 ({activeFilterCount})
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </th>
             </tr>
           </thead>
           <tbody>
             {rows.map((task) => {
               const pct = percent(task);
               const done = task.status === "completed";
-              const active = task.status === "downloading" || task.status === "connecting";
+              const active =
+                task.status === "downloading" ||
+                task.status === "connecting" ||
+                task.status === "queued";
               const tone = fileStyle(task);
               return (
                 <tr
@@ -346,15 +368,15 @@ export function TaskTable({
                     draggingId === task.id && "is-dragging",
                   )}
                   onClick={(event) => onSelect(task.id, event)}
-                  onMouseDown={() => useStore.getState().setFocus(task.id)}
+                  onDoubleClick={() => onOpen?.(task)}
                   onContextMenu={onContextMenu ? (event) => onContextMenu(event, task) : undefined}
                   {...(rowProps ? rowProps(task.id) : {})}
                   tabIndex={0}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
+                    if (e.key === "Enter") {
                       e.preventDefault();
                       useStore.getState().setFocus(task.id);
-                      onSelect(task.id);
+                      onOpen?.(task);
                     }
                   }}
                 >
@@ -367,39 +389,69 @@ export function TaskTable({
                         col.key === "rate" && active && "live",
                       )}
                     >
-                      {renderCell(task, col.key, pct, active, tone)}
+                      {renderCell(task, col.key, pct, active, done, tone)}
                     </td>
                   ))}
                   <td className="c-actions">
-                    <button
-                      className="table-action"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void toggle(task);
-                      }}
-                      title={
-                        task.pendingApproval
-                          ? "允许下载"
-                          : active
-                            ? "暂停"
-                            : task.status === "failed"
-                              ? "重试"
-                              : "继续"
-                      }
-                      aria-label="切换任务状态"
-                    >
-                      {task.pendingApproval ? (
-                        <Check size={14} />
-                      ) : active ? (
-                        <Pause size={14} />
-                      ) : task.status === "failed" ? (
-                        <RefreshCw size={14} />
-                      ) : done ? (
-                        <CheckCircle2 size={14} />
-                      ) : (
-                        <Play size={14} />
-                      )}
-                    </button>
+                    <div className="c-actions-group">
+                      <button
+                        type="button"
+                        className="table-action"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void primaryAction(task);
+                        }}
+                        title={
+                          done
+                            ? "打开文件"
+                            : task.pendingApproval
+                              ? "允许下载"
+                              : active
+                                ? "暂停"
+                                : task.status === "failed"
+                                  ? "重试"
+                                  : "继续"
+                        }
+                        aria-label={done ? "打开文件" : "切换任务状态"}
+                      >
+                        {done ? (
+                          <ExternalLink size={13} />
+                        ) : task.pendingApproval ? (
+                          <Check size={13} />
+                        ) : active ? (
+                          <Pause size={13} />
+                        ) : task.status === "failed" ? (
+                          <RefreshCw size={13} />
+                        ) : (
+                          <Play size={13} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="table-action"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void openFolder(task);
+                        }}
+                        title="打开所在文件夹"
+                        aria-label="打开所在文件夹"
+                      >
+                        <FolderOpen size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="table-action"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          useStore.getState().setFocus(task.id);
+                          select(task.id);
+                        }}
+                        title="查看详情与分段进度"
+                        aria-label="查看详情"
+                      >
+                        <Info size={13} />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               );
@@ -419,24 +471,20 @@ function renderCell(
   key: ColumnKey,
   pct: number,
   active: boolean,
+  done: boolean,
   tone: { label: string; tone: string },
 ) {
   switch (key) {
     case "name":
       return (
-        <>
+        <div className="c-name-wrap">
           <span className={`table-file-tile tone-${tone.tone}`}>
             {tone.label || "FILE"}
           </span>
-          <span className="c-name-text">
-            <span className="c-name-line" title={task.filename}>{task.filename}</span>
-            {task.status !== "completed" && pct > 0 && (
-              <span className="table-mini-track" aria-hidden="true">
-                <span className="table-mini-fill" style={{ width: `${pct}%` }} />
-              </span>
-            )}
+          <span className="c-name-line" title={task.filename}>
+            {task.filename}
           </span>
-        </>
+        </div>
       );
     case "status":
       return (
@@ -461,10 +509,13 @@ function renderCell(
           aria-valuetext={task.totalBytes ? `${Math.floor(pct)}%` : "大小未知"}
         >
           <span className="table-progress" aria-hidden="true">
-            <span className="table-progress-fill" style={{ width: `${pct}%` }} />
+            <span
+              className={cx("table-progress-fill", done && "is-done")}
+              style={{ width: `${done ? 100 : pct}%` }}
+            />
           </span>
           <span className="table-progress-pct num" aria-hidden="true">
-            {task.totalBytes ? `${Math.floor(pct)}%` : "—"}
+            {done ? "100%" : task.totalBytes ? `${Math.floor(pct)}%` : "—"}
           </span>
         </span>
       );

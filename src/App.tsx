@@ -25,9 +25,38 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { ApprovalBanner } from "./components/ApprovalBanner";
 import { ProgressWindow } from "./components/ProgressWindow";
 
+/** 独立订阅 tasks 同步 Windows 任务栏进度，避免每 500ms 触发整个 App 组件树重渲染。 */
+function TaskbarProgressSync() {
+  const tasks = useStore((s) => s.tasks);
+  const lastTaskbarPctRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const active = tasks.filter(
+      (t) => t.status === "downloading" || t.status === "connecting" || t.status === "queued",
+    );
+    let pct: number | null = null;
+    if (active.length > 0) {
+      let total = 0;
+      let done = 0;
+      for (const t of active) {
+        if (t.totalBytes > 0) {
+          total += t.totalBytes;
+          done += Math.min(t.downloadedBytes, t.totalBytes);
+        }
+      }
+      pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    }
+    if (pct !== lastTaskbarPctRef.current) {
+      lastTaskbarPctRef.current = pct;
+      void backend.setTaskbarProgress(pct, false);
+    }
+  }, [tasks]);
+
+  return null;
+}
+
 export function App() {
   const view = useStore((s) => s.view);
-  const tasks = useStore((s) => s.tasks);
   const theme = useStore((s) => s.theme);
   const accent = useStore((s) => s.accent);
   const uiScale = useStore((s) => s.uiScale);
@@ -147,30 +176,6 @@ export function App() {
     }, 4000);
     return () => window.clearTimeout(timer);
   }, []);
-
-  // 同步 Windows 任务栏图标进度条：有活跃下载时显示总体进度，空闲时清除。
-  const lastTaskbarPctRef = useRef<number | null>(null);
-  useEffect(() => {
-    const active = tasks.filter(
-      (t) => t.status === "downloading" || t.status === "connecting" || t.status === "queued",
-    );
-    let pct: number | null = null;
-    if (active.length > 0) {
-      let total = 0;
-      let done = 0;
-      for (const t of active) {
-        if (t.totalBytes > 0) {
-          total += t.totalBytes;
-          done += Math.min(t.downloadedBytes, t.totalBytes);
-        }
-      }
-      pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-    }
-    if (pct !== lastTaskbarPctRef.current) {
-      lastTaskbarPctRef.current = pct;
-      void backend.setTaskbarProgress(pct, false);
-    }
-  }, [tasks]);
 
   // Apply theme (including the follow-system option).
   useEffect(() => {
@@ -397,6 +402,7 @@ export function App() {
       <ClipboardOffer />
       <PowerActionBanner />
       <ConfirmDialog />
+      <TaskbarProgressSync />
       {dragging && (
         <div className="drop-overlay">
           <div className="drop-card">

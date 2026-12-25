@@ -33,6 +33,7 @@ interface TaskRowProps {
   multiSelected?: boolean;
   focused?: boolean;
   onSelect: (event?: React.MouseEvent) => void;
+  onOpen?: () => void;
   compact?: boolean;
   onContextMenu?: (event: React.MouseEvent, task: Task) => void;
   /** 拖拽排序（由 useDragReorder 提供，摊到 DOM 上） */
@@ -51,6 +52,7 @@ function TaskRowInner({
   multiSelected = false,
   focused = false,
   onSelect,
+  onOpen,
   compact = false,
   onContextMenu,
   draggable,
@@ -131,6 +133,7 @@ function TaskRowInner({
         isDragging && "is-dragging",
       )}
       onClick={(event) => onSelect(event)}
+      onDoubleClick={() => onOpen?.()}
       onMouseDown={() => useStore.getState().setFocus(task.id)}
       draggable={draggable}
       onDragStart={onDragStart}
@@ -139,10 +142,10 @@ function TaskRowInner({
       onDragEnd={onDragEnd}
       onContextMenu={onContextMenu ? (event) => onContextMenu(event, task) : undefined}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") {
+        if (e.key === "Enter") {
           e.preventDefault();
           useStore.getState().setFocus(task.id);
-          onSelect();
+          onOpen?.();
         }
       }}
       role="button"

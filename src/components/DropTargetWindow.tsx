@@ -31,7 +31,10 @@ export function DropTargetWindow() {
     }
     try {
       const opts = await backend.getEngineOptions();
-      const rules = readSiteRules();
+      const rules =
+        Array.isArray(opts.siteRules) && opts.siteRules.length > 0
+          ? opts.siteRules
+          : readSiteRules();
       for (const u of urls) {
         const kind = isMediaUrl(u) ? "media" : "http";
         const rule = matchSiteRule(u, rules);
@@ -54,6 +57,7 @@ export function DropTargetWindow() {
       className={`drop-orb${over ? " is-over" : ""}${flash === "ok" ? " is-ok" : ""}${flash === "err" ? " is-err" : ""}`}
       data-tauri-drag-region
       title="拖入链接直接下载 · 双击打开 FluxDL 主窗口"
+      onContextMenu={(e) => e.preventDefault()}
       onDoubleClick={() => void backend.showMainWindow()}
       onDragOver={(e) => {
         e.preventDefault();

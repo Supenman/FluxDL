@@ -392,6 +392,9 @@ export const windowControls = {
   async toggleMaximize() {
     if (isTauri) await getCurrentWindow().toggleMaximize();
   },
+  async isMaximized(): Promise<boolean> {
+    return isTauri ? getCurrentWindow().isMaximized() : false;
+  },
   async close() {
     if (isTauri) await getCurrentWindow().close();
   },

@@ -1562,6 +1562,9 @@ fn save_window_state(path: &Path, state: &SavedWindowState) {
     }
 }
 
+const MIN_WINDOW_WIDTH: u32 = 1020;
+const MIN_WINDOW_HEIGHT: u32 = 620;
+
 fn restore_or_center_main_window(
     window: &tauri::WebviewWindow,
     saved: Option<&SavedWindowState>,
@@ -1578,8 +1581,8 @@ fn restore_or_center_main_window(
 
     if let Some(state) = saved.filter(|s| window_bounds_visible_in(s, &work_areas)) {
         let _ = window.set_size(tauri::PhysicalSize::new(
-            state.width.max(900),
-            state.height.max(600),
+            state.width.max(MIN_WINDOW_WIDTH),
+            state.height.max(MIN_WINDOW_HEIGHT),
         ));
         let _ = window.set_position(tauri::PhysicalPosition::new(state.x, state.y));
         if state.maximized {
@@ -1587,6 +1590,42 @@ fn restore_or_center_main_window(
         }
     } else {
         let _ = window.center();
+    }
+}
+
+/// 拖动主窗口靠近屏幕底部任务栏上方（约 24px 吸附带）时，自动将底边吸附到任务栏上沿。
+fn snap_window_to_taskbar_top(
+    window: &tauri::Window,
+    pos: &tauri::PhysicalPosition<i32>,
+    snapping: &AtomicBool,
+) {
+    if window.label() != "main"
+        || window.is_maximized().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
+        return;
+    }
+    if snapping.load(Ordering::Relaxed) {
+        return;
+    }
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let work = monitor.work_area();
+    let Ok(outer) = window.outer_size() else {
+        return;
+    };
+    let snap_px = (24.0 * monitor.scale_factor()).round() as i32;
+    let target_y = work.position.y + (work.size.height as i32) - (outer.height as i32);
+    if (pos.y - target_y).abs() <= snap_px && pos.y != target_y {
+        snapping.store(true, Ordering::Relaxed);
+        let _ = window.set_position(tauri::PhysicalPosition::new(pos.x, target_y));
+        snapping.store(false, Ordering::Relaxed);
     }
 }
 
@@ -1647,6 +1686,8 @@ pub fn run() {
     if try_focus_existing_instance() {
         std::process::exit(0);
     }
+    let bottom_snapping = Arc::new(AtomicBool::new(false));
+    let snap_flag = bottom_snapping.clone();
     tauri::Builder::default()
         // macOS 用 LaunchAgent（比 AppleScript 稳定）；args 传 None，
         // 自启时就是一次普通的冷启动，不需要额外命令行参数。
@@ -1752,7 +1793,11 @@ pub fn run() {
                     }
                 }
             }
-            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            WindowEvent::Moved(pos) => {
+                snap_window_to_taskbar_top(window, pos, &snap_flag);
+                capture_main_window_state(window);
+            }
+            WindowEvent::Resized(_) => {
                 capture_main_window_state(window);
             }
             _ => {}

@@ -1,30 +1,30 @@
 {
   "schema": 1,
   "app": {
-    "latest": "0.6.0",
+    "latest": "0.6.1",
     "minSupported": null,
-    "releasedAt": "2026-12-25T19:55:41Z",
+    "releasedAt": "2026-12-25T20:14:53Z",
     "notes": [
-      "回归 IDM 操作直觉：单击任务行仅高亮选中不再遮屏弹抽屉，双击已完成任务直接打开文件、未完成任务打开详情，支持 Delete 键移出选中任务",
-      "现代 Win11 风格列表与侧栏重构：去除冗余灰条、竖网格线、斑马纹和重复进度条，行高放宽至 40px 并新增行内打开文件/打开文件夹/详情三键",
-      "主窗口位置与尺寸记忆：首次启动居中显示，之后记住上次关闭时的位置、大小和最大化状态，多屏热插拔自动防越界",
-      "彻底修复右下角提示在下载时不自动消失的问题，升级为宽度与停留时长双自适应并支持悬停暂停；剪贴板捕获卡片 12 秒自动淡出",
-      "拆出任务栏进度同步组件消除每 0.5 秒全树重渲染；修复侧栏调宽重启丢失与排队计数遗漏；状态栏支持长文件名截断与剪贴板监听一键开关"
+      "恢复底部任务栏磁吸贴边：拖动主窗口靠近任务栏上方 24px 时自动贴齐，并与窗口位置/尺寸记忆协同保存",
+      "提高窗口最小尺寸至 1020×620（默认 1120×680）并修正缩放高度计算，避免缩放或拉窄窗口时控件被挤压变形或裁切底部状态栏",
+      "全局屏蔽 WebView2 浏览器原生右键菜单与 F5/Ctrl+R/Ctrl+P/Ctrl+S 等浏览器快捷键（输入框与划选文字保留复制粘贴），并将 Ctrl+F 接入任务搜索框",
+      "修复底部状态栏 overflow:hidden 导致「不限速 / 提醒开启 / 完成后动作」三个向上弹出菜单被裁切不可见的问题",
+      "同步标题栏最大化/还原图标状态；桌面悬浮球屏蔽原生右键并优先采用后端站点规则"
     ],
     "assets": {
       "windows-x64": {
-        "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.0/fluxdl.exe",
-        "size": 11576320,
-        "sha256": "d62a51cb70a1e9d354a5e2af8b7d5b7c4a348cd079220863d7aa33a24c24e6c7"
+        "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.1/fluxdl.exe",
+        "size": 11578880,
+        "sha256": "4dc7acc56d1a598765d40feeaee87c0de77ad96cdf799edbc226d0962610efec"
       }
     }
   },
   "extension": {
     "version": "2.2.9",
     "asset": {
-      "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.0/fluxdl-extension.zip",
+      "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.1/fluxdl-extension.zip",
       "size": 92758,
-      "sha256": "73a287f5fbe047eea594210f313eb08e0534f8d9342073497c9346a993f3558f"
+      "sha256": "bff81cccf92cb76db6612b9eaeef52fa0a860e8985b98c2c5323e927550d7a55"
     }
   },
   "tools": {
@@ -38,6 +38,18 @@
     }
   },
   "history": [
+    {
+      "version": "0.6.1",
+      "releasedAt": "2026-12-25T20:14:53Z",
+      "channel": "stable",
+      "notes": [
+        "恢复底部任务栏磁吸贴边：拖动主窗口靠近任务栏上方 24px 时自动贴齐，并与窗口位置/尺寸记忆协同保存",
+        "提高窗口最小尺寸至 1020×620（默认 1120×680）并修正缩放高度计算，避免缩放或拉窄窗口时控件被挤压变形或裁切底部状态栏",
+        "全局屏蔽 WebView2 浏览器原生右键菜单与 F5/Ctrl+R/Ctrl+P/Ctrl+S 等浏览器快捷键（输入框与划选文字保留复制粘贴），并将 Ctrl+F 接入任务搜索框",
+        "修复底部状态栏 overflow:hidden 导致「不限速 / 提醒开启 / 完成后动作」三个向上弹出菜单被裁切不可见的问题",
+        "同步标题栏最大化/还原图标状态；桌面悬浮球屏蔽原生右键并优先采用后端站点规则"
+      ]
+    },
     {
       "version": "0.6.0",
       "releasedAt": "2026-12-25T19:55:41Z",

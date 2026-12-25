@@ -77,7 +77,7 @@
   --radius-xs: 6px;      /* 按钮 / 标签 */
   --radius-pill: 9999px;
   --radius-bar: 4px;     /* 进度条 */
-  --titlebar-h: 44px;
+  --titlebar-h: 40px;
   --statusbar-h: 28px;
   --sidebar-w: 232px;
 
@@ -283,23 +283,31 @@ svg {
 .titlebar {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   height: var(--titlebar-h);
-  padding: 0 0 0 18px;
-  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+  padding: 0 0 0 14px;
+  background: color-mix(in srgb, var(--bg-elevated) 86%, transparent);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(18px);
   position: relative;
-  z-index: 20;
+  z-index: 53;
   app-region: drag;
 }
 
 .titlebar-brand {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex: none;
   app-region: drag;
+}
+
+.titlebar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  flex: none;
+  margin: 0 2px;
 }
 
 .titlebar-brand .logo-mark {
@@ -308,13 +316,13 @@ svg {
 }
 
 .brand-name {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 650;
   letter-spacing: 0.2px;
 }
 
 .brand-version {
-  font-size: 10.5px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
   color: var(--text-3);
   padding: 1px 6px;
@@ -326,16 +334,17 @@ svg {
 .preview-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-inline-start: 4px;
-  height: 21px;
-  padding: 0 9px;
+  gap: 5px;
+  margin-inline-end: 4px;
+  height: 22px;
+  padding: 0 8px;
   font-size: 10.5px;
   letter-spacing: 0.2px;
   border-radius: var(--radius-pill);
   color: var(--text-2);
   background: var(--panel-2);
   border: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .engine-chip {
@@ -361,6 +370,7 @@ svg {
 
 .titlebar-drag {
   flex: 1;
+  min-width: 24px;
   height: 100%;
   app-region: drag;
 }
@@ -368,6 +378,7 @@ svg {
 .titlebar-actions {
   display: flex;
   align-items: center;
+  gap: 4px;
   height: 100%;
   flex: none;
   app-region: no-drag;
@@ -377,11 +388,11 @@ svg {
   display: inline-flex;
   align-items: center;
   flex: none;
-  gap: 6px;
-  padding: 0 9px;
-  height: 29px;
+  gap: 5px;
+  padding: 0 8px;
+  height: 26px;
   width: auto;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   color: var(--text-2);
   white-space: nowrap;
 }
@@ -5976,14 +5987,14 @@ kbd {
 }
 
 /* ============================================================
-   IDM / MDM 经典全宽桌面布局（通栏菜单 + 通栏大图标工具栏 + 窄树 + 满屏细网格）
+   IDM / MDM 现代精简桌面布局（融合标题栏菜单 + 紧凑单行工具栏 + 窄树 + 满屏细网格）
    ============================================================ */
 
 .app {
-  grid-template-rows: var(--titlebar-h) auto auto minmax(0, 1fr) var(--statusbar-h);
+  grid-template-rows: var(--titlebar-h) auto minmax(0, 1fr) var(--statusbar-h);
 }
 
-/* 1. 极薄经典菜单栏（24px） */
+/* 1. 经典菜单栏（默认独立态，融入标题栏时走 .is-inline） */
 .idm-menubar {
   display: flex;
   align-items: center;
@@ -5995,40 +6006,54 @@ kbd {
   z-index: 45;
 }
 
+.idm-menubar.is-inline {
+  height: 100%;
+  padding: 0;
+  gap: 2px;
+  background: transparent;
+  border-bottom: none;
+  z-index: auto;
+  flex: none;
+  app-region: no-drag;
+}
+
 .idm-menu-wrap {
   position: relative;
 }
 
 .idm-menu-trigger {
-  height: 22px;
+  height: 26px;
   padding: 0 9px;
   border: none;
-  border-radius: 3px;
+  border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--text);
+  color: var(--text-2);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
 }
 
 .idm-menu-trigger:hover,
 .idm-menu-trigger.is-open {
-  background: var(--surface-subtle, rgba(127, 127, 127, 0.16));
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .idm-menu-popup {
   position: absolute;
-  top: 100%;
+  top: calc(100% + 4px);
   left: 0;
-  min-width: 196px;
+  min-width: 204px;
   padding: 4px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-strong);
   background: var(--panel);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow-soft);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  z-index: 50;
+  z-index: 55;
 }
 
 .idm-menu-item {
@@ -6037,9 +6062,9 @@ kbd {
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  padding: 5px 10px;
+  padding: 6px 10px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--text);
   font-size: 12px;
@@ -6058,7 +6083,7 @@ kbd {
 }
 
 .idm-menu-item.danger {
-  color: var(--danger, #ef4444);
+  color: var(--danger-text);
 }
 
 .idm-menu-kbd {
@@ -6068,83 +6093,160 @@ kbd {
 
 .idm-menu-sep {
   height: 1px;
-  margin: 3px 6px;
+  margin: 4px 6px;
   background: var(--border);
 }
 
-/* 2. 全宽大图标工具栏（58px） */
+/* 2. 紧凑现代单行工具栏（44px） */
 .idm-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 58px;
-  padding: 0 10px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border-strong);
+  height: 44px;
+  padding: 0 12px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
   user-select: none;
 }
 
 .idm-toolbar-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.idm-toolbar-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.idm-tb-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--border);
+  flex: none;
 }
 
 .idm-tb-btn {
   display: inline-flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 62px;
-  height: 48px;
-  padding: 0 8px;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--text);
-  font-size: 11px;
+  color: var(--text-2);
+  font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  flex: none;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.idm-tb-btn svg {
+  color: var(--text-2);
+  flex: none;
+  transition: color 0.12s ease;
 }
 
 .idm-tb-btn:hover:not(:disabled) {
   background: var(--panel-2);
   border-color: var(--border);
+  color: var(--text);
+}
+
+.idm-tb-btn:hover:not(:disabled) svg {
+  color: var(--text);
 }
 
 .idm-tb-btn.is-active {
   background: var(--accent-soft);
   border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+
+.idm-tb-btn.is-active svg {
+  color: var(--accent-text);
 }
 
 .idm-tb-btn:disabled {
-  opacity: 0.35;
+  opacity: 0.38;
   cursor: not-allowed;
 }
 
-.idm-tb-btn.tone-add svg { color: #34d399; }
-.idm-tb-btn.tone-resume svg { color: #60a5fa; }
-.idm-tb-btn.tone-stop svg { color: #f59e0b; }
-.idm-tb-btn.tone-stopall svg { color: #e2e8f0; }
-.idm-tb-btn.tone-delete svg { color: #f87171; }
-.idm-tb-btn.tone-clean svg { color: #f472b6; }
-.idm-tb-btn.tone-options svg { color: #a78bfa; }
-.idm-tb-btn.tone-queue svg { color: #38bdf8; }
+/* 主操作按钮：品牌主色强调，拉开视觉主次 */
+.idm-tb-btn.tone-add {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+  padding: 0 12px;
+}
+
+.idm-tb-btn.tone-add svg {
+  color: var(--accent-ink);
+}
+
+.idm-tb-btn.tone-add:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: transparent;
+  color: var(--accent-ink);
+}
+
+.idm-tb-btn.tone-add:hover:not(:disabled) svg {
+  color: var(--accent-ink);
+}
+
+/* 语义微调：克制统一的图标色，深浅主题皆保持可读对比 */
+.idm-tb-btn.tone-resume:not(:disabled) svg {
+  color: var(--accent-text);
+}
+
+.idm-tb-btn.tone-stop:not(:disabled):hover svg {
+  color: var(--warning-text);
+}
+
+.idm-tb-btn.tone-delete:not(:disabled):hover {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+  color: var(--danger-text);
+}
+
+.idm-tb-btn.tone-delete:not(:disabled):hover svg {
+  color: var(--danger-text);
+}
 
 .idm-toolbar-search {
   flex-shrink: 0;
 }
 
 .search-box.idm-search {
-  width: 168px;
-  height: 28px;
-  border-radius: 5px;
+  width: clamp(148px, 18vw, 204px);
+  height: 30px;
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+}
+
+.idm-search-kbd {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-3);
+  font-size: 10.5px;
+  font-family: inherit;
+  line-height: 1;
 }
 
 /* 3. 左侧窄分类树面板 */

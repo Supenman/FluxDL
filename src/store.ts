@@ -61,6 +61,7 @@ export const defaultEngineOptions: EngineOptions = {
   closeToTray: true,
   openFolderAfter: false,
   approveCapturedDownloads: false,
+  siteRules: [],
 };
 
 function readTheme(): Theme {

@@ -335,6 +335,53 @@ impl Engine {
 
         let engine_options = self.options.read().clone();
 
+        // 按站点规则兜底：任务未显式指定连接数/限速/Referer/UA 时，自动套用匹配的已启用规则，
+        // 让桌面手动添加、批量导入、悬浮球、剪贴板与浏览器扩展捕获全部共享同一套规则。
+        if let Some(rule) = match_site_rule(&raw, &engine_options.site_rules) {
+            if kind == TaskKind::Http && options.connections.is_none() {
+                if let Some(c) = rule.connections.filter(|c| *c > 0) {
+                    options.connections = Some(c.clamp(1, 32));
+                }
+            }
+            if options.speed_limit.is_none() {
+                if let Some(limit) = rule.speed_limit.filter(|v| *v > 0) {
+                    options.speed_limit = Some(limit);
+                }
+            }
+            if options
+                .referer
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                if let Some(r) = rule
+                    .referer
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    options.referer = Some(r.to_string());
+                }
+            }
+            if options
+                .user_agent
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
+            {
+                if let Some(ua) = rule
+                    .user_agent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    options.user_agent = Some(ua.to_string());
+                }
+            }
+        }
+
         // 抖音作品页：走免 Cookie 移动端详情接口解析出无水印直链，转成普通 HTTP
         // 任务交给 A 档引擎（分片 / 校验 / 限速 / 断点续传全部复用）。
         //
@@ -1187,3 +1234,45 @@ impl Engine {
         }
     }
 }
+
+#[cfg(test)]
+mod site_rule_engine_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn engine_add_applies_matching_site_rule_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let engine = Engine::new(dir.path().join("tasks.json"), tx);
+        let mut opts = engine.options();
+        opts.save_dir = dir.path().to_string_lossy().to_string();
+        opts.site_rules = vec![SiteRule {
+            id: "r1".into(),
+            pattern: "*.example.com".into(),
+            enabled: true,
+            connections: Some(6),
+            speed_limit: Some(2 * 1024 * 1024),
+            referer: Some("https://portal.example.com/".into()),
+            user_agent: Some("SiteRuleUA/2.0".into()),
+        }];
+        engine.set_options(opts).await;
+
+        let task = engine
+            .add(
+                TaskKind::Http,
+                "https://cdn.example.com/archive.zip",
+                NewTaskOptions {
+                    require_approval: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(task.connections, 6);
+        assert_eq!(task.speed_limit, Some(2 * 1024 * 1024));
+        assert_eq!(task.referer.as_deref(), Some("https://portal.example.com/"));
+        assert_eq!(task.user_agent.as_deref(), Some("SiteRuleUA/2.0"));
+    }
+}
+

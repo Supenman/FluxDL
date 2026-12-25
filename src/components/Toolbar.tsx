@@ -1,11 +1,11 @@
 import {
   Search,
-  PlusCircle,
-  PlayCircle,
-  PauseCircle,
-  Hand,
+  Plus,
+  Play,
+  Pause,
+  OctagonX,
   Trash2,
-  CheckSquare,
+  CheckCheck,
   Settings,
   Layers,
   X,
@@ -124,11 +124,13 @@ export function Toolbar() {
           type="button"
           className="idm-tb-btn tone-add"
           onClick={() => setNewTaskOpen(true)}
-          title="添加下载链接或批量导入 (Ctrl+N)"
+          title="添加下载链接或批量导入 (Ctrl+N / 直接 Ctrl+V 粘贴)"
         >
-          <PlusCircle size={22} strokeWidth={1.7} />
+          <Plus size={15} strokeWidth={2.2} />
           <span>添加链接</span>
         </button>
+
+        <span className="idm-tb-sep" aria-hidden="true" />
 
         <button
           type="button"
@@ -137,7 +139,7 @@ export function Toolbar() {
           disabled={!targetCanResume && resumableCount === 0}
           title={targetCanResume ? `继续「${targetTask?.filename}」` : "继续全部任务"}
         >
-          <PlayCircle size={22} strokeWidth={1.7} />
+          <Play size={14} strokeWidth={1.9} />
           <span>继续</span>
         </button>
 
@@ -148,7 +150,7 @@ export function Toolbar() {
           disabled={!targetCanPause && activeCount === 0}
           title={targetCanPause ? `暂停「${targetTask?.filename}」` : "暂停活动任务"}
         >
-          <PauseCircle size={22} strokeWidth={1.7} />
+          <Pause size={14} strokeWidth={1.9} />
           <span>停止</span>
         </button>
 
@@ -159,9 +161,11 @@ export function Toolbar() {
           disabled={activeCount === 0}
           title="停止所有正在进行的下载"
         >
-          <Hand size={22} strokeWidth={1.7} />
+          <OctagonX size={14} strokeWidth={1.85} />
           <span>全部停止</span>
         </button>
+
+        <span className="idm-tb-sep" aria-hidden="true" />
 
         <button
           type="button"
@@ -170,7 +174,7 @@ export function Toolbar() {
           disabled={!targetTask}
           title={targetTask ? `移出「${targetTask.filename}」（保留磁盘文件）` : "先选中任务再删除"}
         >
-          <Trash2 size={22} strokeWidth={1.7} />
+          <Trash2 size={14} strokeWidth={1.85} />
           <span>删除</span>
         </button>
 
@@ -181,9 +185,11 @@ export function Toolbar() {
           disabled={completedCount === 0}
           title="清理全部已完成记录（不删磁盘文件）"
         >
-          <CheckSquare size={22} strokeWidth={1.7} />
+          <CheckCheck size={15} strokeWidth={1.85} />
           <span>清理已完成</span>
         </button>
+
+        <span className="idm-tb-sep" aria-hidden="true" />
 
         <button
           type="button"
@@ -191,7 +197,7 @@ export function Toolbar() {
           onClick={() => setView(view === "settings" ? "tasks" : "settings")}
           title="打开或退出选项设置"
         >
-          <Settings size={22} strokeWidth={1.7} />
+          <Settings size={14} strokeWidth={1.85} />
           <span>选项</span>
         </button>
 
@@ -201,7 +207,7 @@ export function Toolbar() {
           onClick={() => useStore.getState().openSettings("rules")}
           title="管理下载队列与定时计划"
         >
-          <Layers size={22} strokeWidth={1.7} />
+          <Layers size={14} strokeWidth={1.85} />
           <span>计划队列</span>
         </button>
       </div>
@@ -219,7 +225,7 @@ export function Toolbar() {
             spellCheck={false}
             aria-label="查找任务"
           />
-          {query && (
+          {query ? (
             <button
               className="search-clear"
               onClick={() => setQuery("")}
@@ -227,6 +233,8 @@ export function Toolbar() {
             >
               <X size={12} />
             </button>
+          ) : (
+            <kbd className="idm-search-kbd" aria-hidden="true">/</kbd>
           )}
         </div>
       </div>

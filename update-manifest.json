@@ -1,29 +1,29 @@
 {
   "schema": 1,
   "app": {
-    "latest": "0.4.12",
+    "latest": "0.5.0",
     "minSupported": null,
-    "releasedAt": "2026-12-24T03:39:58Z",
+    "releasedAt": "2026-12-25T17:49:54Z",
     "notes": [
-      "修复过期链接续期失效、HTTP 分段重试死循环与脏错误残留、暂停/恢复并发竞态",
-      "修复保存设置误降单连接、关闭到托盘导致悬浮球无法重开、抓链器中文网页崩溃",
-      "修复挂机自动关机误触发、34 处缺失 CSS 变量导致的弹窗/浮栏透明，新增统一应用内确认弹窗",
-      "修复 / 搜索与空格快捷键、设置标签直达、站点规则接入剪贴板与悬浮球，扩展同步 11 个海外视频站点"
+      "新增单实例保护：重复启动自动唤醒已有主窗口并退出，避免多进程竞争任务文件",
+      "站点规则下沉至引擎持久化：桌面新建、剪贴板、悬浮球与浏览器扩展捕获共享同一套域名规则，升级自动迁移",
+      "顶部界面精简与工具栏视觉统一：菜单栏融合进标题栏、工具栏收窄为 44px 单行分组设计，释放 42px 列表空间并优化深浅主题对比度",
+      "新增主窗口全局 Ctrl+V 粘贴链接：任意非输入态直接识别剪贴板链接并打开新建下载弹窗"
     ],
     "assets": {
       "windows-x64": {
-        "url": "https://github.com/Supenman/FluxDL/releases/download/v0.4.12/fluxdl.exe",
-        "size": 11632640,
-        "sha256": "aae1af2ddbfa7e59111d8e9a45f725d6bbe91f978728c95b10e6c6ab7983b67b"
+        "url": "https://github.com/Supenman/FluxDL/releases/download/v0.5.0/fluxdl.exe",
+        "size": 11569664,
+        "sha256": "8927dbac38e380466369ece9800b183089a900c6cb635819b3d17e21176588b3"
       }
     }
   },
   "extension": {
     "version": "2.2.9",
     "asset": {
-      "url": "https://github.com/Supenman/FluxDL/releases/download/v0.4.12/fluxdl-extension.zip",
+      "url": "https://github.com/Supenman/FluxDL/releases/download/v0.5.0/fluxdl-extension.zip",
       "size": 92758,
-      "sha256": "8601013dbfb705febdcc0851137c1dc60a239414b0ddb954a846c3b4b443c2e9"
+      "sha256": "de0b385142c9b7cb5fbf20db1a00b5d980fab7e0d1100693c1fbf2a1536453d6"
     }
   },
   "tools": {
@@ -37,6 +37,17 @@
     }
   },
   "history": [
+    {
+      "version": "0.5.0",
+      "releasedAt": "2026-12-25T17:49:54Z",
+      "channel": "stable",
+      "notes": [
+        "新增单实例保护：重复启动自动唤醒已有主窗口并退出，避免多进程竞争任务文件",
+        "站点规则下沉至引擎持久化：桌面新建、剪贴板、悬浮球与浏览器扩展捕获共享同一套域名规则，升级自动迁移",
+        "顶部界面精简与工具栏视觉统一：菜单栏融合进标题栏、工具栏收窄为 44px 单行分组设计，释放 42px 列表空间并优化深浅主题对比度",
+        "新增主窗口全局 Ctrl+V 粘贴链接：任意非输入态直接识别剪贴板链接并打开新建下载弹窗"
+      ]
+    },
     {
       "version": "0.4.12",
       "releasedAt": "2026-12-24T03:39:58Z",

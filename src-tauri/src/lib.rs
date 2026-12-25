@@ -177,6 +177,24 @@ async fn set_engine_options(
     let mut options = options;
     options.max_active = options.max_active.clamp(1, 12);
     options.connections = options.connections.clamp(0, 32);
+    options.site_rules.retain(|r| !r.pattern.trim().is_empty());
+    for rule in &mut options.site_rules {
+        rule.pattern = fluxdl_engine::normalize_site_pattern(&rule.pattern);
+        rule.connections = rule.connections.filter(|c| *c > 0).map(|c| c.clamp(1, 32));
+        rule.speed_limit = rule.speed_limit.filter(|v| *v > 0);
+        rule.referer = rule
+            .referer
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        rule.user_agent = rule
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
     if options.save_dir.trim().is_empty() {
         return Err("默认保存目录不能为空".into());
     }
@@ -1170,7 +1188,7 @@ fn capture_task_kind(kind: Option<&str>, url: &str) -> TaskKind {
     }
 }
 
-async fn handle_capture_conn(mut stream: TcpStream, engine: Arc<Engine>) {
+async fn handle_capture_conn(mut stream: TcpStream, engine: Arc<Engine>, app: AppHandle) {
     let Some(request) = read_http_request(&mut stream).await else {
         return;
     };
@@ -1224,6 +1242,18 @@ async fn handle_capture_conn(mut stream: TcpStream, engine: Arc<Engine>) {
             allow_origin,
         )
         .await;
+        return;
+    }
+
+    // 单实例唤醒：第二个 FluxDL 进程启动时会请求该接口，将已有主窗口拉到前台后退出，
+    // 避免两个进程同时读写 tasks.json 与 .fluxdl-part 分片文件。
+    if request.method == "POST" && path == "/api/focus" {
+        show_main(&app);
+        let body = serde_json::json!({
+            "ok": true,
+            "app": "FluxDL",
+        });
+        write_http_response(&mut stream, 200, "OK", &body.to_string(), allow_origin).await;
         return;
     }
 
@@ -1286,12 +1316,24 @@ async fn handle_capture_conn(mut stream: TcpStream, engine: Arc<Engine>) {
         .as_deref()
         .and_then(|s| resolve_capture_subdir(&opts_snapshot.save_dir, s));
 
+    // 用户为该域名显式配置了站点规则时，其 Referer / User-Agent 覆盖浏览器默认头；
+    // 连接数与限速会在 Engine::add 内按同一条规则自动套用。
+    let matched_rule = fluxdl_engine::match_site_rule(&url, &opts_snapshot.site_rules);
+    let referer = matched_rule
+        .and_then(|r| r.referer.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .map(ToString::to_string)
+        .or(payload.referer);
+    let user_agent = matched_rule
+        .and_then(|r| r.user_agent.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        .map(ToString::to_string)
+        .or(payload.user_agent);
+
     let options = NewTaskOptions {
         save_dir,
         filename: payload.filename,
         prefer_header_filename: true,
-        referer: payload.referer,
-        user_agent: payload.user_agent,
+        referer,
+        user_agent,
         // 是否需手动点「允许」由设置项 approve_captured_downloads 控制（默认关闭）。
         require_approval,
         ..Default::default()
@@ -1310,7 +1352,39 @@ async fn handle_capture_conn(mut stream: TcpStream, engine: Arc<Engine>) {
     }
 }
 
-fn start_capture_server(engine: Arc<Engine>) {
+/// 单实例探测：向本地捕获服务发送 `POST /api/focus`。
+/// 仅当回环端口由已运行的 FluxDL 响应且返回 `200 OK` + `"app":"FluxDL"` 时返回 true，
+/// 其余端口未监听、被其它程序占用或超时均返回 false，不影响正常启动。
+fn try_focus_existing_instance() -> bool {
+    use std::io::{Read, Write};
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], CAPTURE_PORT).into();
+    let Ok(mut stream) =
+        std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(350))
+    else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+    let req = format!(
+        "POST /api/focus HTTP/1.1\r\n\
+         Host: 127.0.0.1:{CAPTURE_PORT}\r\n\
+         X-FluxDL-Token: {CAPTURE_TOKEN}\r\n\
+         Content-Length: 0\r\n\
+         Connection: close\r\n\r\n"
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let mut buf = [0u8; 1024];
+    let n = stream.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        return false;
+    }
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    resp.contains("200 OK") && resp.contains("\"app\":\"FluxDL\"")
+}
+
+fn start_capture_server(engine: Arc<Engine>, app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let listener = match tokio::net::TcpListener::bind(("127.0.0.1", CAPTURE_PORT)).await {
             Ok(listener) => listener,
@@ -1323,8 +1397,9 @@ fn start_capture_server(engine: Arc<Engine>) {
             match listener.accept().await {
                 Ok((stream, _)) => {
                     let engine = engine.clone();
+                    let app = app.clone();
                     tauri::async_runtime::spawn(async move {
-                        handle_capture_conn(stream, engine).await;
+                        handle_capture_conn(stream, engine, app).await;
                     });
                 }
                 Err(_) => {
@@ -1492,6 +1567,11 @@ fn snap_window_to_taskbar_top(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 单实例保护：在初始化 WebView2、boot_guard 与引擎之前探测已有实例；
+    // 若本机已有 FluxDL 运行，唤醒其主窗口后立即退出，避免重复进程竞争任务存储与分片文件。
+    if try_focus_existing_instance() {
+        std::process::exit(0);
+    }
     let bottom_snapping = Arc::new(AtomicBool::new(false));
     let snap_flag = bottom_snapping.clone();
     tauri::Builder::default()
@@ -1552,7 +1632,7 @@ pub fn run() {
                 engine,
                 clipboard_enabled: clipboard_enabled.clone(),
             });
-            start_capture_server(capture_engine.clone());
+            start_capture_server(capture_engine.clone(), app.handle().clone());
 
             // 后台静默更新随包内置的 yt-dlp（24h 冷却、失败静默），让新装用户
             // 尽早用上能跟上 YouTube 的版本，无需等待下一次 FluxDL 整包发布。

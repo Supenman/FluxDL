@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../store";
 import { Logo } from "./Logo";
+import { MenuBar } from "./MenuBar";
 import {
   Minus,
   Square,
@@ -38,7 +39,7 @@ export function Titlebar() {
   };
 
   const themeIcon =
-    theme === "dark" ? <Moon size={15} /> : theme === "light" ? <Sun size={15} /> : <Monitor size={15} />;
+    theme === "dark" ? <Moon size={14} /> : theme === "light" ? <Sun size={14} /> : <Monitor size={14} />;
   const themeLabel =
     theme === "dark" ? "深色模式" : theme === "light" ? "浅色模式" : "跟随系统";
 
@@ -53,20 +54,22 @@ export function Titlebar() {
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="titlebar-brand" data-tauri-drag-region>
-        <Logo size={19} />
+        <Logo size={18} />
         <span className="brand-name">FluxDL</span>
         <span className="brand-version">{appVersion}</span>
+      </div>
+      <span className="titlebar-sep" aria-hidden="true" />
+      <MenuBar inline />
+      <div className="titlebar-drag" data-tauri-drag-region />
+      <div className="titlebar-actions">
         {isTauri ? (
-          <span className="engine-chip">
+          <span className="engine-chip" title="内置 Rust 多连接下载引擎已就绪">
             <span className="live-dot" />
             本地引擎
           </span>
         ) : (
           <span className="preview-chip">预览模式</span>
         )}
-      </div>
-      <div className="titlebar-drag" data-tauri-drag-region />
-      <div className="titlebar-actions">
         <button
           className="icon-button theme-button"
           onClick={cycleTheme}

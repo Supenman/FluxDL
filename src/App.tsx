@@ -3,11 +3,11 @@ import { Download } from "lucide-react";
 import { useStore } from "./store";
 import { backend } from "./lib/backend";
 import { extractUrls, cx } from "./lib/format";
+import { readSiteRules, saveSiteRules } from "./lib/siteRules";
 import { applyAccent } from "./lib/theme";
 import { enqueueFinishNotification } from "./lib/notify";
 import { useQueueScheduler } from "./hooks/useQueueScheduler";
 import { Titlebar } from "./components/Titlebar";
-import { MenuBar } from "./components/MenuBar";
 import { Sidebar } from "./components/Sidebar";
 import { Toolbar } from "./components/Toolbar";
 import { GlobalSpeedChart } from "./components/GlobalSpeedChart";
@@ -48,7 +48,16 @@ export function App() {
       .getEngineOptions()
       .then((options) => {
         if (!alive) return;
-        useStore.getState().setSettings(options);
+        const backendRules = Array.isArray(options.siteRules) ? options.siteRules : [];
+        const localRules = readSiteRules();
+        let merged = options;
+        if (backendRules.length > 0) {
+          saveSiteRules(backendRules);
+        } else if (localRules.length > 0) {
+          merged = { ...options, siteRules: localRules };
+          void backend.setEngineOptions(merged).catch(() => {});
+        }
+        useStore.getState().setSettings(merged);
         useStore.getState().setSettingsLoaded(true);
       })
       .catch((error) => {
@@ -255,6 +264,42 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [setCommandOpen, setNewTaskOpen]);
 
+  // 全局粘贴链接（Ctrl+V）：在非输入态且无模态窗打开时，直接识别剪贴板中的 http(s) 链接并预填到新建弹窗。
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const typing =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable;
+      if (typing) return;
+      const state = useStore.getState();
+      if (
+        state.newTaskOpen ||
+        state.commandOpen ||
+        state.confirmDialog ||
+        state.progressId
+      ) {
+        return;
+      }
+      const text =
+        event.clipboardData?.getData("text/plain") ||
+        event.clipboardData?.getData("text") ||
+        "";
+      if (!text.trim()) return;
+      const urls = extractUrls(text);
+      if (urls.length > 0) {
+        event.preventDefault();
+        const unique = Array.from(new Set(urls));
+        setNewTaskOpen(true, unique.join("\n"));
+      } else if (state.view === "tasks") {
+        state.pushToast("剪贴板中没有识别到可下载的 http(s) 链接", "info");
+      }
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, [setNewTaskOpen]);
+
   // Drag & drop links (or text files containing links).
   useEffect(() => {
     let depth = 0;
@@ -325,7 +370,6 @@ export function App() {
       {/* 屏幕阅读器：跳过重复的标题栏/侧栏，直达主内容 */}
       <a className="skip-link" href="#main-content">跳到主内容</a>
       <Titlebar />
-      <MenuBar />
       <Toolbar />
       <div className="shell shell-idm">
         <Sidebar />

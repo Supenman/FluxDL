@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Globe, Plus, Trash2 } from "lucide-react";
 import {
   createSiteRule,
@@ -7,21 +7,40 @@ import {
   saveSiteRules,
   type SiteRule,
 } from "../lib/siteRules";
+import { backend } from "../lib/backend";
 import { formatSpeed } from "../lib/format";
 import { useStore } from "../store";
 
 export function SiteRulesSection() {
   const pushToast = useStore((s) => s.pushToast);
-  const [rules, setRules] = useState<SiteRule[]>(() => readSiteRules());
+  const storeSiteRules = useStore((s) => s.settings.siteRules);
+  const settingsLoaded = useStore((s) => s.settingsLoaded);
+  const [rules, setRules] = useState<SiteRule[]>(() =>
+    settingsLoaded && Array.isArray(storeSiteRules) ? storeSiteRules : readSiteRules(),
+  );
   const [pattern, setPattern] = useState("");
   const [connections, setConnections] = useState("");
   const [speedLimitMb, setSpeedLimitMb] = useState("");
   const [referer, setReferer] = useState("");
   const [userAgent, setUserAgent] = useState("");
 
+  useEffect(() => {
+    if (settingsLoaded && Array.isArray(storeSiteRules)) {
+      setRules(storeSiteRules);
+    }
+  }, [settingsLoaded, storeSiteRules]);
+
   const persist = (next: SiteRule[]) => {
     setRules(next);
     saveSiteRules(next);
+    const st = useStore.getState();
+    const nextOptions = { ...st.settings, siteRules: next };
+    st.setSettings({ siteRules: next });
+    if (st.settingsLoaded) {
+      void backend.setEngineOptions(nextOptions).catch((err) => {
+        st.pushToast(`同步站点规则到引擎失败：${String(err)}`, "error");
+      });
+    }
   };
 
   const addRule = () => {
@@ -75,7 +94,7 @@ export function SiteRulesSection() {
         </span>
         <div>
           <h2>站点规则</h2>
-          <p>按域名预设连接数、限速、Referer 与 User-Agent，新建任务时自动生效</p>
+          <p>按域名预设连接数、限速、Referer 与 User-Agent，桌面新建与浏览器扩展接管均自动生效</p>
         </div>
       </div>
 

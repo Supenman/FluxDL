@@ -91,6 +91,8 @@ export interface EngineOptions {
   openFolderAfter: boolean;
   /** 浏览器扩展自动接管的下载是否需先手动审核（默认关闭）。 */
   approveCapturedDownloads?: boolean;
+  /** 按站点传输规则：同步至引擎持久化，跨桌面与浏览器扩展生效。 */
+  siteRules?: import("./siteRules").SiteRule[];
 }
 
 export interface InstalledTools {

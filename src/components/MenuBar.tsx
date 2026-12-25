@@ -14,7 +14,7 @@ interface MenuEntry {
   onClick?: () => void;
 }
 
-export function MenuBar() {
+export function MenuBar({ inline = false }: { inline?: boolean }) {
   const tasks = useStore((s) => s.tasks);
   const selectedId = useStore((s) => s.selectedId);
   const focusedId = useStore((s) => s.focusedId);
@@ -231,7 +231,12 @@ export function MenuBar() {
   ];
 
   return (
-    <div className="idm-menubar" ref={barRef} role="menubar" aria-label="主菜单栏">
+    <div
+      className={inline ? "idm-menubar is-inline" : "idm-menubar"}
+      ref={barRef}
+      role="menubar"
+      aria-label="主菜单栏"
+    >
       {menus.map((menu) => (
         <div className="idm-menu-wrap" key={menu.id}>
           <button

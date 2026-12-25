@@ -126,6 +126,105 @@ fn default_true() -> bool {
     true
 }
 
+/// 按站点传输规则：为特定域名预设连接数、限速、Referer 与 User-Agent。
+/// 仅保存公开传输参数，不存 Cookie 或鉴权令牌；桌面新建、剪贴板、悬浮球与浏览器扩展捕获共用。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SiteRule {
+    pub id: String,
+    /// 域名或通配模式，如 `example.com` 或 `*.example.com`
+    pub pattern: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// 连接数（1-32）；None 表示沿用全局或任务手动设置
+    pub connections: Option<u8>,
+    /// 限速（字节/秒）；None 表示沿用全局或任务手动设置
+    pub speed_limit: Option<u64>,
+    pub referer: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+impl Default for SiteRule {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            pattern: String::new(),
+            enabled: true,
+            connections: None,
+            speed_limit: None,
+            referer: None,
+            user_agent: None,
+        }
+    }
+}
+
+/// 规整用户输入的站点模式（允许粘贴完整 URL，自动剥离协议、路径和端口）。
+pub fn normalize_site_pattern(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    if s.starts_with("http://") || s.starts_with("https://") {
+        if let Ok(parsed) = url::Url::parse(&s) {
+            if let Some(host) = parsed.host_str() {
+                s = host.to_ascii_lowercase();
+            }
+        }
+    }
+    if let Some((before_slash, _)) = s.split_once('/') {
+        s = before_slash.to_string();
+    }
+    if let Some((host, port)) = s.rsplit_once(':') {
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
+            s = host.to_string();
+        }
+    }
+    s
+}
+
+fn host_matches_site_pattern(host: &str, pattern: &str) -> usize {
+    let h = host.to_ascii_lowercase();
+    let p = normalize_site_pattern(pattern);
+    if p.is_empty() {
+        return 0;
+    }
+    if let Some(suffix) = p.strip_prefix("*.") {
+        if suffix.is_empty() {
+            return 0;
+        }
+        if h == suffix || h.ends_with(&format!(".{suffix}")) {
+            return suffix.len() + 1;
+        }
+        return 0;
+    }
+    if h == p {
+        return p.len() + 1000; // 精确域名优先于通配
+    }
+    if h.ends_with(&format!(".{p}")) {
+        return p.len();
+    }
+    0
+}
+
+/// 根据链接匹配优先级最高的已启用站点规则（精确域名 > 更长后缀通配）。
+pub fn match_site_rule<'a>(raw_url: &str, rules: &'a [SiteRule]) -> Option<&'a SiteRule> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let mut best: Option<&'a SiteRule> = None;
+    let mut best_score = 0usize;
+    for rule in rules {
+        if !rule.enabled {
+            continue;
+        }
+        let score = host_matches_site_pattern(&host, &rule.pattern);
+        if score > best_score {
+            best_score = score;
+            best = Some(rule);
+        }
+    }
+    best
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct EngineOptions {
@@ -157,6 +256,9 @@ pub struct EngineOptions {
     /// 浏览器扩展自动接管的下载是否需先手动点「允许」才开始（默认关闭）。
     #[serde(default)]
     pub approve_captured_downloads: bool,
+    /// 按站点传输规则：跨桌面与浏览器扩展生效，随 EngineOptions 持久化。
+    #[serde(default)]
+    pub site_rules: Vec<SiteRule>,
 }
 
 impl Default for EngineOptions {
@@ -181,6 +283,7 @@ impl Default for EngineOptions {
             close_to_tray: true,
             open_folder_after: false,
             approve_captured_downloads: false,
+            site_rules: Vec::new(),
         }
     }
 }
@@ -211,3 +314,56 @@ pub struct EngineInfo {
     pub yt_dlp_available: bool,
     pub ffmpeg_available: bool,
 }
+
+#[cfg(test)]
+mod site_rule_tests {
+    use super::*;
+
+    fn rule(id: &str, pattern: &str, enabled: bool) -> SiteRule {
+        SiteRule {
+            id: id.into(),
+            pattern: pattern.into(),
+            enabled,
+            connections: Some(4),
+            speed_limit: Some(512 * 1024),
+            referer: Some("https://ref.example.com/".into()),
+            user_agent: Some("CustomUA/1.0".into()),
+        }
+    }
+
+    #[test]
+    fn exact_match_beats_wildcard_and_disabled_is_skipped() {
+        let rules = vec![
+            rule("wild", "*.example.com", true),
+            rule("exact", "dl.example.com", true),
+            rule("disabled", "dl.example.com", false),
+        ];
+        let matched = match_site_rule("https://dl.example.com/file.zip", &rules).unwrap();
+        assert_eq!(matched.id, "exact");
+
+        let sub = match_site_rule("https://cdn.example.com/file.zip", &rules).unwrap();
+        assert_eq!(sub.id, "wild");
+
+        let only_disabled = vec![rule("disabled", "dl.example.com", false)];
+        assert!(match_site_rule("https://dl.example.com/file.zip", &only_disabled).is_none());
+    }
+
+    #[test]
+    fn normalizes_full_url_and_port_patterns() {
+        assert_eq!(
+            normalize_site_pattern("HTTPS://CDN.Example.com:8443/path/to/file"),
+            "cdn.example.com"
+        );
+        let rules = vec![rule("u", "https://files.example.org/releases", true)];
+        let matched = match_site_rule("https://files.example.org/v1.bin", &rules).unwrap();
+        assert_eq!(matched.id, "u");
+    }
+
+    #[test]
+    fn engine_options_defaults_site_rules_for_legacy_json() {
+        let opts: EngineOptions = serde_json::from_str(r#"{"saveDir":"/tmp"}"#).unwrap();
+        assert!(opts.site_rules.is_empty());
+        assert!(opts.use_system_proxy);
+    }
+}
+

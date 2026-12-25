@@ -207,20 +207,53 @@ export function App() {
     document.documentElement.dir = direction;
   }, [direction]);
 
-  // Global shortcuts.
+  // Global shortcuts + 屏蔽 WebView2 浏览器原生快捷键穿帮。
   useEffect(() => {
+    const focusSearch = () => {
+      const search = document.querySelector<HTMLInputElement>(
+        'input[aria-label="查找任务"], input[aria-label="搜索任务"]',
+      );
+      if (search) {
+        search.focus();
+        search.select();
+        return true;
+      }
+      return false;
+    };
+
     const onKey = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
       const target = event.target as HTMLElement | null;
       const typing =
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
       const state = useStore.getState();
-      if (mod && event.key.toLowerCase() === "k") {
+
+      // 屏蔽浏览器刷新/打印/保存网页/网页查找/历史前进后退等 WebView2 原生快捷键
+      if (
+        event.key === "F5" ||
+        event.key === "F3" ||
+        (mod && (key === "r" || key === "p" || key === "s" || key === "g")) ||
+        (event.altKey && (event.key === "ArrowLeft" || event.key === "ArrowRight"))
+      ) {
+        event.preventDefault();
+        return;
+      }
+
+      if (mod && key === "f") {
+        event.preventDefault();
+        if (!state.commandOpen && !state.confirmDialog) {
+          focusSearch();
+        }
+        return;
+      }
+
+      if (mod && key === "k") {
         event.preventDefault();
         setCommandOpen(!state.commandOpen);
-      } else if (mod && event.key.toLowerCase() === "n" && !typing) {
+      } else if (mod && key === "n" && !typing) {
         event.preventDefault();
         setNewTaskOpen(true);
       } else if (mod && (event.key === "=" || event.key === "+")) {
@@ -235,14 +268,7 @@ export function App() {
         state.setUiScale(1);
       } else if (event.key === "/" && !typing && !state.commandOpen && !state.confirmDialog) {
         // /：聚焦搜索框（与工具栏 aria-label 一致）
-        const search = document.querySelector<HTMLInputElement>(
-          'input[aria-label="查找任务"], input[aria-label="搜索任务"]',
-        );
-        if (search) {
-          event.preventDefault();
-          search.focus();
-          search.select();
-        }
+        if (focusSearch()) event.preventDefault();
       } else if (
         event.code === "Space" &&
         !typing &&
@@ -268,6 +294,23 @@ export function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [setCommandOpen, setNewTaskOpen]);
+
+  // 屏蔽 WebView2 浏览器原生右键菜单（后退/刷新/打印/检查），仅在输入框或划选文本时放行复制粘贴。
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const editable =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        Boolean(target?.isContentEditable);
+      if (editable) return;
+      const selectedText = window.getSelection()?.toString().trim() ?? "";
+      if (selectedText.length > 0) return;
+      event.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
 
   // 全局粘贴链接（Ctrl+V）：在非输入态且无模态窗打开时，直接识别剪贴板中的 http(s) 链接并预填到新建弹窗。
   useEffect(() => {

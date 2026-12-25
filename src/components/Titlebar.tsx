@@ -5,6 +5,7 @@ import { MenuBar } from "./MenuBar";
 import {
   Minus,
   Square,
+  Copy,
   X,
   Sun,
   Moon,
@@ -18,6 +19,7 @@ export function Titlebar() {
   const setTheme = useStore((s) => s.setTheme);
   const pushToast = useStore((s) => s.pushToast);
   const [appVersion, setAppVersion] = useState<string>(pkg.version);
+  const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -31,6 +33,25 @@ export function Titlebar() {
       .catch(() => {});
     return () => {
       alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let alive = true;
+    const syncMax = () => {
+      void windowControls
+        .isMaximized()
+        .then((val) => {
+          if (alive) setMaximized(val);
+        })
+        .catch(() => {});
+    };
+    syncMax();
+    window.addEventListener("resize", syncMax);
+    return () => {
+      alive = false;
+      window.removeEventListener("resize", syncMax);
     };
   }, []);
 
@@ -90,11 +111,14 @@ export function Titlebar() {
           </button>
           <button
             className="window-button"
-            onClick={guard(() => windowControls.toggleMaximize())}
-            aria-label="最大化"
-            title="最大化 / 还原"
+            onClick={guard(async () => {
+              await windowControls.toggleMaximize();
+              setMaximized(await windowControls.isMaximized());
+            })}
+            aria-label={maximized ? "还原窗口" : "最大化"}
+            title={maximized ? "还原" : "最大化"}
           >
-            <Square size={12} />
+            {maximized ? <Copy size={12} /> : <Square size={12} />}
           </button>
           <button
             className="window-button close"

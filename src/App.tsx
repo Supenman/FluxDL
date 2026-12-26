@@ -128,7 +128,16 @@ export function App() {
             });
           }
           if (task.status === "failed" && previous && previous.status !== "failed") {
-            state.pushToast(`${task.filename} 下载失败`, "error");
+            const reason = task.error?.trim();
+            const shortReason = reason
+              ? reason.length > 72
+                ? `${reason.slice(0, 72)}…`
+                : reason
+              : "";
+            state.pushToast(
+              shortReason ? `${task.filename} 下载失败：${shortReason}` : `${task.filename} 下载失败`,
+              "error",
+            );
             enqueueFinishNotification(task.filename, true, {
               notify: state.notifyOnFinish,
               sound: state.soundOnFinish,
@@ -271,24 +280,34 @@ export function App() {
         if (focusSearch()) event.preventDefault();
       } else if (
         event.code === "Space" &&
+        state.view === "tasks" &&
         !typing &&
+        target?.tagName !== "BUTTON" &&
+        target?.tagName !== "A" &&
+        target?.tagName !== "SELECT" &&
         !state.commandOpen &&
         !state.newTaskOpen &&
         !state.progressId &&
         !state.confirmDialog
       ) {
-        // 空格：切换当前选中或列表焦点任务的 暂停/继续
+        // 空格：切换当前选中或列表焦点任务的 暂停/继续/重试（仅任务页生效，不抢按钮与设置页滚动）
         const id = state.selectedId ?? state.focusedId;
         if (!id) return;
         const task = state.tasks.find((t) => t.id === id);
-        if (!task) return;
+        if (!task || task.status === "completed") return;
         event.preventDefault();
         const active =
           task.status === "downloading" ||
           task.status === "connecting" ||
           task.status === "queued";
-        void (active ? backend.pause(id) : task.pendingApproval ? backend.approve(id) : backend.resume(id))
-          .catch((e) => state.pushToast(String(e), "error"));
+        const action = active
+          ? backend.pause(id)
+          : task.pendingApproval
+            ? backend.approve(id)
+            : task.status === "failed"
+              ? backend.retry(id)
+              : backend.resume(id);
+        void action.catch((e) => state.pushToast(String(e), "error"));
       }
     };
     window.addEventListener("keydown", onKey);

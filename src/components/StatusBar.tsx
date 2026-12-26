@@ -103,15 +103,23 @@ export function StatusBar() {
 
   const applyGlobalLimit = async (value: number | null) => {
     setOpenMenu(null);
-    const next = { ...settings, globalSpeedLimit: value };
+    const store = useStore.getState();
+    if (!store.settingsLoaded) {
+      pushToast("设置仍在加载中，请稍后再试", "info");
+      return;
+    }
+    const prevLimit = store.settings.globalSpeedLimit ?? null;
+    const next = { ...store.settings, globalSpeedLimit: value };
     setSettings({ globalSpeedLimit: value });
     try {
-      await backend.setEngineOptions(next);
+      const saved = await backend.setEngineOptions(next);
+      setSettings(saved);
       pushToast(
         value ? `全局限速已设为 ${formatSpeed(value)}` : "已取消全局限速",
         "success",
       );
     } catch (error) {
+      setSettings({ globalSpeedLimit: prevLimit });
       pushToast(String(error), "error");
     }
   };

@@ -786,6 +786,25 @@ impl Engine {
         self.reserved.lock().insert(save_path.to_path_buf());
     }
 
+    /// 原子完成「避让并发占位 + 占用新路径 + 释放旧路径」：用于 probe 获取服务器真实文件名或
+    /// 补全扩展名时改名，杜绝两个并发任务同时拿到同名 `Content-Disposition` 而撞写同一个 `.part`。
+    pub(crate) fn claim_unique_path(
+        &self,
+        dir: &Path,
+        filename: &str,
+        release_old: Option<&Path>,
+    ) -> PathBuf {
+        let mut reserved = self.reserved.lock();
+        let candidate = util::unique_path_reserved(dir, filename, &reserved);
+        if let Some(old) = release_old {
+            if old != candidate {
+                reserved.remove(old);
+            }
+        }
+        reserved.insert(candidate.clone());
+        candidate
+    }
+
     pub async fn pause(&self, id: &str) {
         let Some(entry) = self.get(id) else { return };
         let notified = entry.stopped.notified();
@@ -933,11 +952,24 @@ impl Engine {
             .ok_or_else(|| EngineError::message("未找到对应任务"))?;
 
         // 与 spawn_runner/pause 保持一致锁顺序：先 cancel 后 view。
-        let (snapshot, can_resume) = {
-            let mut cancel = entry.cancel.lock().await;
-            if let Some(token) = cancel.take() {
+        // 必须先等旧 runner 完全退出再改 URL 与重启，避免两个 runner 交错写同一个 .fluxdl-part。
+        let notified = entry.stopped.notified();
+        tokio::pin!(notified);
+        let had_runner = {
+            let cancel = entry.cancel.lock().await;
+            if let Some(token) = cancel.as_ref() {
+                notified.as_mut().enable();
                 token.cancel();
+                true
+            } else {
+                false
             }
+        };
+        if had_runner {
+            let _ = tokio::time::timeout(Duration::from_secs(3), notified).await;
+        }
+
+        let (snapshot, save_path, can_resume) = {
             let mut view = entry.view.lock().await;
             if view.status == TaskStatus::Completed {
                 return Err(EngineError::message("任务已完成，无需更换链接"));
@@ -952,9 +984,12 @@ impl Engine {
             view.speed_bps = 0;
             view.eta_seconds = None;
             view.scheduled_at = None;
+            let save_path = PathBuf::from(&view.save_path);
             let can_resume = auto_resume && !view.pending_approval;
-            (view.clone(), can_resume)
+            (view.clone(), save_path, can_resume)
         };
+        // 失败任务此前会释放路径占位，更换链接准备续传前重新占用，防止并发任务撞写同一路径。
+        self.reserve_path(&save_path);
 
         self.emit_log(id, format!("已更新下载链接（{}），保留已有进度准备续传", snapshot.domain));
         self.emit_task(&entry).await;
@@ -1027,12 +1062,26 @@ impl Engine {
             return;
         };
         self.order.lock().retain(|x| x != id);
-        if let Some(token) = entry.cancel.lock().await.clone() {
-            token.cancel();
-        }
+        let notified = entry.stopped.notified();
+        tokio::pin!(notified);
+        let had_runner = {
+            let cancel = entry.cancel.lock().await;
+            if let Some(token) = cancel.as_ref() {
+                notified.as_mut().enable();
+                token.cancel();
+                true
+            } else {
+                false
+            }
+        };
+        let path = entry.view.lock().await.save_path.clone();
+        self.reserved.lock().remove(&PathBuf::from(&path));
         if delete_file {
-            let path = entry.view.lock().await.save_path.clone();
-            self.reserved.lock().remove(&PathBuf::from(&path));
+            // Windows 上正在写盘的 runner 退出前仍持有 .fluxdl-part 文件句柄；
+            // 先等 runner 退出释放句柄再删文件，避免静默删不掉留下孤立 .part。
+            if had_runner {
+                let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
+            }
             tokio::spawn(async move {
                 let p = PathBuf::from(&path);
                 // P1-4 修复：未完成任务的真实数据在 .fluxdl-part 里，必须一并清理。
@@ -1044,9 +1093,6 @@ impl Engine {
                     let _ = tokio::fs::remove_file(&part).await;
                 }
             });
-        } else {
-            let path = entry.view.lock().await.save_path.clone();
-            self.reserved.lock().remove(&PathBuf::from(&path));
         }
         self.emit(EngineEvent::Removed(id.to_string()));
         self.save().await;

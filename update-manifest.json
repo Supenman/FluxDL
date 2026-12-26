@@ -1,30 +1,26 @@
 {
   "schema": 1,
   "app": {
-    "latest": "0.6.1",
+    "latest": "0.6.2",
     "minSupported": null,
-    "releasedAt": "2026-12-25T20:14:53Z",
+    "releasedAt": "2026-12-26T00:16:23Z",
     "notes": [
-      "恢复底部任务栏磁吸贴边：拖动主窗口靠近任务栏上方 24px 时自动贴齐，并与窗口位置/尺寸记忆协同保存",
-      "提高窗口最小尺寸至 1020×620（默认 1120×680）并修正缩放高度计算，避免缩放或拉窄窗口时控件被挤压变形或裁切底部状态栏",
-      "全局屏蔽 WebView2 浏览器原生右键菜单与 F5/Ctrl+R/Ctrl+P/Ctrl+S 等浏览器快捷键（输入框与划选文字保留复制粘贴），并将 Ctrl+F 接入任务搜索框",
-      "修复底部状态栏 overflow:hidden 导致「不限速 / 提醒开启 / 完成后动作」三个向上弹出菜单被裁切不可见的问题",
-      "同步标题栏最大化/还原图标状态；桌面悬浮球屏蔽原生右键并优先采用后端站点规则"
+      "v0.6.2：重点修复「下载成品被识别为非源文件」等底层可靠性问题：关闭 reqwest 自动 gzip/brotli 解压以保证原始字节落盘；新增响应头与偏移 0 首块双层 HTML 拦截护栏（防止登录页/报错页被静默保存成 .mbox/.zip/.exe 等假文件）；复用 200 OK 探测连接流并锁定 302 跳转真实地址（修复一次性下载链接与多镜像）；补充 Range 拒绝降级普通 GET、大小写不敏感 Content-Disposition 与 MIME 后缀补全；修复并发同名改名撞写 .part、删除/换链等待旧 runner 释放文件句柄、状态栏限速防覆盖及设置页空格快捷键误触。"
     ],
     "assets": {
       "windows-x64": {
-        "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.1/fluxdl.exe",
-        "size": 11578880,
-        "sha256": "4dc7acc56d1a598765d40feeaee87c0de77ad96cdf799edbc226d0962610efec"
+        "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.2/fluxdl.exe",
+        "size": 11603968,
+        "sha256": "795159f406e8756dfbf5fca99ae2aefbd5e9962d8c5679e537b10e2d24cbfbed"
       }
     }
   },
   "extension": {
     "version": "2.2.9",
     "asset": {
-      "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.1/fluxdl-extension.zip",
+      "url": "https://github.com/Supenman/FluxDL/releases/download/v0.6.2/fluxdl-extension.zip",
       "size": 92758,
-      "sha256": "bff81cccf92cb76db6612b9eaeef52fa0a860e8985b98c2c5323e927550d7a55"
+      "sha256": "dbe0d4d19999b915e232432ede3c51c0e22f407ce4a0746f5e6ebe3d72842d31"
     }
   },
   "tools": {
@@ -38,6 +34,14 @@
     }
   },
   "history": [
+    {
+      "version": "0.6.2",
+      "releasedAt": "2026-12-26T00:16:23Z",
+      "channel": "stable",
+      "notes": [
+        "v0.6.2：重点修复「下载成品被识别为非源文件」等底层可靠性问题：关闭 reqwest 自动 gzip/brotli 解压以保证原始字节落盘；新增响应头与偏移 0 首块双层 HTML 拦截护栏（防止登录页/报错页被静默保存成 .mbox/.zip/.exe 等假文件）；复用 200 OK 探测连接流并锁定 302 跳转真实地址（修复一次性下载链接与多镜像）；补充 Range 拒绝降级普通 GET、大小写不敏感 Content-Disposition 与 MIME 后缀补全；修复并发同名改名撞写 .part、删除/换链等待旧 runner 释放文件句柄、状态栏限速防覆盖及设置页空格快捷键误触。"
+      ]
+    },
     {
       "version": "0.6.1",
       "releasedAt": "2026-12-25T20:14:53Z",

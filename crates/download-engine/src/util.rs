@@ -119,8 +119,13 @@ pub fn filename_from_headers(headers: &HeaderMap) -> Option<String> {
     let mut fallback = None;
     for part in raw.split(';') {
         let part = part.trim();
-        if let Some(rest) = part.strip_prefix("filename*=") {
-            let rest = rest.trim_matches('"');
+        let Some((key, val)) = part.split_once('=') else {
+            continue;
+        };
+        let key = key.trim().to_ascii_lowercase();
+        let val = val.trim();
+        if key == "filename*" {
+            let rest = val.trim_matches('"');
             if let Some(idx) = rest.find("''") {
                 let encoded = &rest[idx + 2..];
                 if let Ok(decoded) = percent_decode_str(encoded).decode_utf8() {
@@ -128,8 +133,11 @@ pub fn filename_from_headers(headers: &HeaderMap) -> Option<String> {
                 }
             }
         }
-        if let Some(rest) = part.strip_prefix("filename=") {
-            let raw_name = rest.trim_matches('"').trim();
+        if key == "filename" {
+            let raw_name = val.trim_matches('"').trim();
+            if raw_name.is_empty() {
+                continue;
+            }
             let decoded = if raw_name.contains('%') {
                 percent_decode_str(raw_name)
                     .decode_utf8()
@@ -144,6 +152,232 @@ pub fn filename_from_headers(headers: &HeaderMap) -> Option<String> {
     fallback
 }
 
+/// 服务器是否通过 `Content-Disposition: attachment` 显式声明这是附件下载。
+pub fn has_attachment_disposition(headers: &HeaderMap) -> bool {
+    headers
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_ascii_lowercase().contains("attachment"))
+        .unwrap_or(false)
+}
+
+/// 响应的 `Content-Type` 是否为网页（HTML / XHTML）。
+pub fn is_html_mime(mime: Option<&str>) -> bool {
+    let Some(raw) = mime else {
+        return false;
+    };
+    let essence = raw.split(';').next().unwrap_or(raw).trim().to_ascii_lowercase();
+    matches!(essence.as_str(), "text/html" | "application/xhtml+xml")
+}
+
+/// 按常见文件 MIME 推断标准后缀（不含前导点）；用于响应无扩展名或为接口脚本后缀时补全。
+pub fn extension_from_mime(mime: &str) -> Option<&'static str> {
+    let essence = mime.split(';').next().unwrap_or(mime).trim().to_ascii_lowercase();
+    match essence.as_str() {
+        "application/mbox" => Some("mbox"),
+        "message/rfc822" => Some("eml"),
+        "application/pdf" => Some("pdf"),
+        "application/zip" | "application/x-zip-compressed" => Some("zip"),
+        "application/gzip" | "application/x-gzip" => Some("gz"),
+        "application/x-7z-compressed" => Some("7z"),
+        "application/vnd.rar" | "application/x-rar-compressed" => Some("rar"),
+        "application/x-tar" => Some("tar"),
+        "application/x-bzip2" => Some("bz2"),
+        "application/x-xz" => Some("xz"),
+        "application/zstd" => Some("zst"),
+        "application/vnd.android.package-archive" => Some("apk"),
+        "application/x-msdownload" | "application/vnd.microsoft.portable-executable" => Some("exe"),
+        "application/x-msi" => Some("msi"),
+        "application/x-iso9660-image" => Some("iso"),
+        "application/x-apple-diskimage" => Some("dmg"),
+        "application/epub+zip" => Some("epub"),
+        "application/x-bittorrent" => Some("torrent"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
+        "video/mp4" => Some("mp4"),
+        "video/x-matroska" => Some("mkv"),
+        "video/webm" => Some("webm"),
+        "video/quicktime" => Some("mov"),
+        "audio/mpeg" => Some("mp3"),
+        "audio/flac" => Some("flac"),
+        "audio/wav" | "audio/x-wav" => Some("wav"),
+        "audio/ogg" => Some("ogg"),
+        "image/png" => Some("png"),
+        "image/jpeg" => Some("jpg"),
+        "image/webp" => Some("webp"),
+        "image/gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+/// 目标文件名本身是否就是网页或无扩展名/动态接口（用于 `Content-Type: text/html` 护栏）。
+pub fn filename_is_web_page(filename: &str) -> bool {
+    let Some(ext) = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    else {
+        return true;
+    };
+    matches!(
+        ext.as_str(),
+        "html"
+            | "htm"
+            | "xhtml"
+            | "mhtml"
+            | "mht"
+            | "shtml"
+            | "php"
+            | "asp"
+            | "aspx"
+            | "jsp"
+            | "cgi"
+            | "do"
+            | "action"
+            | "cfm"
+    )
+}
+
+/// 扩展名是否为明确的接口脚本（无实际文件类型语义，可按可靠 MIME 修正扩展名）。
+pub fn is_script_endpoint_ext(filename: &str) -> bool {
+    let Some(ext) = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    matches!(ext.as_str(), "php" | "asp" | "aspx" | "jsp" | "cgi" | "do" | "action" | "cfm")
+}
+
+/// 目标文件是否明确属于非 HTML 源文件（含 `.mbox`、压缩包、安装包、音视频、图片、数据库等）。
+/// 用于首块内容魔数嗅探：即使服务器未标 `text/html`，也绝不把登录页/报错页存成这些源文件。
+pub fn expects_non_html_source(filename: &str) -> bool {
+    let Some(ext) = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+    else {
+        return false;
+    };
+    matches!(
+        ext.as_str(),
+        "mbox"
+            | "eml"
+            | "pst"
+            | "ost"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "exe"
+            | "msi"
+            | "msix"
+            | "dmg"
+            | "pkg"
+            | "iso"
+            | "img"
+            | "apk"
+            | "deb"
+            | "rpm"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "xls"
+            | "xlsx"
+            | "ppt"
+            | "pptx"
+            | "epub"
+            | "mobi"
+            | "mp4"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "flv"
+            | "wmv"
+            | "ts"
+            | "mp3"
+            | "m4a"
+            | "aac"
+            | "flac"
+            | "wav"
+            | "ogg"
+            | "opus"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "bmp"
+            | "ico"
+            | "psd"
+            | "ttf"
+            | "otf"
+            | "woff"
+            | "woff2"
+            | "db"
+            | "sqlite"
+            | "sqlite3"
+            | "bin"
+            | "dat"
+            | "dll"
+            | "so"
+            | "dylib"
+            | "jar"
+            | "war"
+            | "wasm"
+            | "torrent"
+            | "parquet"
+            | "pcap"
+            | "pcapng"
+    )
+}
+
+/// 检测文件偏移 0 处首块字节是否明显是 HTML 文档（登录页 / WAF 拦截页 / 报错页）。
+pub fn looks_like_html_document(bytes: &[u8]) -> bool {
+    let mut slice = bytes;
+    if let Some(rest) = slice.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        slice = rest;
+    }
+    while let Some((&first, rest)) = slice.split_first() {
+        if first.is_ascii_whitespace() {
+            slice = rest;
+        } else {
+            break;
+        }
+    }
+    if slice.len() < 5 {
+        return false;
+    }
+    let sample_len = slice.len().min(512);
+    let head: String = slice[..sample_len]
+        .iter()
+        .map(|b| (*b as char).to_ascii_lowercase())
+        .collect();
+    if head.starts_with("<!doctype html")
+        || head.starts_with("<html")
+        || head.starts_with("<head")
+        || head.starts_with("<meta http-equiv")
+    {
+        return true;
+    }
+    if head.starts_with("<!--")
+        && (head.contains("<!doctype html") || head.contains("<html"))
+    {
+        return true;
+    }
+    false
+}
+
+
 pub fn total_from_content_range(headers: &HeaderMap) -> Option<u64> {
     let raw = headers.get("content-range")?.to_str().ok()?;
     let total = raw.rsplit('/').next()?.trim();
@@ -153,6 +387,7 @@ pub fn total_from_content_range(headers: &HeaderMap) -> Option<u64> {
     total.parse().ok()
 }
 
+#[allow(dead_code)]
 pub fn unique_path(dir: &Path, filename: &str) -> PathBuf {
     unique_path_reserved(dir, filename, &std::collections::HashSet::new())
 }

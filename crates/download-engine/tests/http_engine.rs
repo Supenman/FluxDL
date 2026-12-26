@@ -313,3 +313,488 @@ async fn persists_and_restores_paused_tasks() {
     assert!(views[0].segments.len() > 1);
     assert!(views[0].downloaded_bytes > 0);
 }
+
+#[tokio::test]
+async fn rejects_html_login_page_disguised_as_mbox() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let html = b"<!DOCTYPE html><html><head><title>Sign in</title></head><body>Please login</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    html.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(html).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    let task = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/export/all-mail.mbox"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let view = wait_until(&engine, &task.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+
+    assert_eq!(view.status, TaskStatus::Failed, "HTML 登录页绝不能当作 mbox 完成");
+    assert!(
+        view.error.as_deref().unwrap_or("").contains("HTML"),
+        "错误信息应明确告知返回了网页：{:?}",
+        view.error
+    );
+    assert!(!dir.path().join("all-mail.mbox").exists());
+    assert!(!dir.path().join("all-mail.mbox.fluxdl-part").exists());
+}
+
+#[tokio::test]
+async fn rejects_html_body_without_html_mime_for_mbox() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let html = b"\xEF\xBB\xBF  <!doctype html><html><body>Access denied</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    html.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(html).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    let task = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/export/archive.mbox"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let view = wait_until(&engine, &task.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+
+    assert_eq!(view.status, TaskStatus::Failed, "伪装成 octet-stream 的 HTML 也必须拦截");
+    assert!(
+        view.error.as_deref().unwrap_or("").contains("HTML"),
+        "错误提示应明确指出 HTML：{:?}",
+        view.error
+    );
+    assert!(!dir.path().join("archive.mbox").exists());
+    assert!(!dir.path().join("archive.mbox.fluxdl-part").exists());
+}
+
+#[tokio::test]
+async fn preserves_raw_gzip_bytes_without_auto_decompression() {
+    // 合法的最小 gzip 流（原始 "hello mbox\n" 的 gzip 字节）；若 reqwest 静默解压，
+    // 落盘字节会变成明文 11 字节而不是这 31 字节原始压缩包。
+    let raw_gzip: Vec<u8> = vec![
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xcb, 0x48, 0xcd, 0xc9, 0xc9,
+        0x57, 0xc8, 0x4d, 0xca, 0xaf, 0xe0, 0x02, 0x00, 0x99, 0x1e, 0x82, 0x62, 0x0b, 0x00, 0x00,
+        0x00,
+    ];
+    let expected = raw_gzip.clone();
+    let saw_accept_encoding = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_flag = saw_accept_encoding.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let body = raw_gzip.clone();
+            let saw_flag = saw_flag.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    let lower = line.to_ascii_lowercase();
+                    if lower.starts_with("accept-encoding:")
+                        && (lower.contains("gzip") || lower.contains("br") || lower.contains("deflate"))
+                    {
+                        saw_flag.store(true, Ordering::SeqCst);
+                    }
+                    line.clear();
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    let task = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/backup.mbox.gz"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let view = wait_until(&engine, &task.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+
+    assert_eq!(view.status, TaskStatus::Completed, "{view:?}");
+    assert!(
+        !saw_accept_encoding.load(Ordering::SeqCst),
+        "下载引擎不应主动声明 Accept-Encoding: gzip/br/deflate"
+    );
+    let saved = std::fs::read(dir.path().join("backup.mbox.gz")).unwrap();
+    assert_eq!(saved, expected, "落盘字节必须与服务器原始 gzip 字节逐字节一致");
+}
+
+#[tokio::test]
+async fn one_time_link_reuses_probe_stream_and_keeps_redirect_mbox_name() {
+    let mbox_body = b"From sender@example.com Fri Dec 25 12:00:00 2026\r\nSubject: Hello\r\n\r\nBody line.\r\n".to_vec();
+    let expected = mbox_body.clone();
+    let target_hits = Arc::new(AtomicU64::new(0));
+    let hits_clone = target_hits.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let body = mbox_body.clone();
+            let hits = hits_clone.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                if reader.read_line(&mut first).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                if first.starts_with("GET /download") {
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/files/takeout-2026.mbox\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    return;
+                }
+                let n = hits.fetch_add(1, Ordering::SeqCst);
+                if n > 0 {
+                    // 模拟一次性直链：第二次请求返回失效提示页
+                    let expired = b"<!DOCTYPE html><html><body>Link expired</body></html>";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        expired.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(expired).await;
+                    return;
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/mbox\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    let task = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/download?id=99"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let view = wait_until(&engine, &task.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+
+    assert_eq!(view.status, TaskStatus::Completed, "{view:?}");
+    assert_eq!(target_hits.load(Ordering::SeqCst), 1, "一次性 200 OK 链接只允许请求一次");
+    assert_eq!(view.filename, "takeout-2026.mbox", "应从重定向后的最终 URL 提取真实 .mbox 文件名");
+    let saved = std::fs::read(dir.path().join("takeout-2026.mbox")).unwrap();
+    assert_eq!(saved, expected);
+}
+
+#[tokio::test]
+async fn infers_mbox_extension_for_script_endpoint_and_case_insensitive_disposition() {
+    let mbox_body = b"From a@b.com Fri Dec 25 12:00:00 2026\r\nSubject: Test\r\n\r\nOk\r\n".to_vec();
+    let expected = mbox_body.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let body = mbox_body.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                if reader.read_line(&mut first).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let extra = if first.starts_with("GET /case") {
+                    "Content-Disposition: ATTACHMENT; FILENAME = \"Inbox.mbox\"\r\n"
+                } else {
+                    ""
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/mbox\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    // 1) 无 Content-Disposition 且 URL 为 .php 接口 → 按 application/mbox 修正为 .mbox
+    let t1 = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/export.php"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let v1 = wait_until(&engine, &t1.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+    assert_eq!(v1.status, TaskStatus::Completed, "{v1:?}");
+    assert_eq!(v1.filename, "export.mbox");
+    assert_eq!(std::fs::read(dir.path().join("export.mbox")).unwrap(), expected);
+
+    // 2) 大写 + 带空格的 Content-Disposition: FILENAME = "Inbox.mbox"
+    let t2 = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/case"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let v2 = wait_until(&engine, &t2.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+    assert_eq!(v2.status, TaskStatus::Completed, "{v2:?}");
+    assert_eq!(v2.filename, "Inbox.mbox");
+    assert_eq!(std::fs::read(dir.path().join("Inbox.mbox")).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn falls_back_to_plain_get_when_range_probe_rejected() {
+    let body_bytes = b"From user@example.com Sat Dec 26 00:00:00 2026\r\nSubject: NoRange\r\n\r\nPayload\r\n".to_vec();
+    let expected = body_bytes.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let body = body_bytes.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut has_range = false;
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if line.to_ascii_lowercase().starts_with("range:") {
+                        has_range = true;
+                    }
+                    line.clear();
+                }
+                if has_range {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                    return;
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/mbox\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    let task = engine
+        .add(
+            TaskKind::Http,
+            &format!("http://{addr}/strict.mbox"),
+            NewTaskOptions::default(),
+        )
+        .await
+        .unwrap();
+    let view = wait_until(&engine, &task.id, Duration::from_secs(15), |v| {
+        v.status == TaskStatus::Completed || v.status == TaskStatus::Failed
+    })
+    .await;
+
+    assert_eq!(view.status, TaskStatus::Completed, "{view:?}");
+    assert_eq!(std::fs::read(dir.path().join("strict.mbox")).unwrap(), expected);
+}
+
+#[tokio::test]
+async fn concurrent_same_disposition_filename_does_not_corrupt() {
+    let mut payload_a = vec![b'A'; 128 * 1024];
+    payload_a[..5].copy_from_slice(b"From ");
+    let mut payload_b = vec![b'B'; 128 * 1024];
+    payload_b[..5].copy_from_slice(b"From ");
+    let exp_a = payload_a.clone();
+    let exp_b = payload_b.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let a = payload_a.clone();
+            let b = payload_b.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut socket);
+                let mut first = String::new();
+                if reader.read_line(&mut first).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut line = String::new();
+                while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let body = if first.starts_with("GET /a") { a } else { b };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/mbox\r\nContent-Disposition: attachment; filename=\"same.mbox\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = Engine::new(dir.path().join("tasks.json"), tx);
+    engine.set_options(test_options(dir.path())).await;
+
+    let url_a = format!("http://{addr}/a");
+    let url_b = format!("http://{addr}/b");
+    let (t1, t2) = tokio::join!(
+        engine.add(TaskKind::Http, &url_a, NewTaskOptions::default()),
+        engine.add(TaskKind::Http, &url_b, NewTaskOptions::default()),
+    );
+    let t1 = t1.unwrap();
+    let t2 = t2.unwrap();
+    let (v1, v2) = tokio::join!(
+        wait_until(&engine, &t1.id, Duration::from_secs(15), |v| v.status == TaskStatus::Completed || v.status == TaskStatus::Failed),
+        wait_until(&engine, &t2.id, Duration::from_secs(15), |v| v.status == TaskStatus::Completed || v.status == TaskStatus::Failed),
+    );
+
+    assert_eq!(v1.status, TaskStatus::Completed, "{v1:?}");
+    assert_eq!(v2.status, TaskStatus::Completed, "{v2:?}");
+    assert_ne!(v1.save_path, v2.save_path, "两个并发同名任务必须分到不同文件");
+    assert_eq!(std::fs::read(&v1.save_path).unwrap(), exp_a);
+    assert_eq!(std::fs::read(&v2.save_path).unwrap(), exp_b);
+}
+
+

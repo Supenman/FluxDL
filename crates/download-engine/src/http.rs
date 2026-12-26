@@ -24,6 +24,10 @@ struct Probe {
     filename: Option<String>,
     mime: Option<String>,
     etag: Option<String>,
+    final_url: String,
+    has_attachment: bool,
+    /// 服务器忽略 Range 直接返回 200 OK 时复用该响应流，避免对一次性下载链接发出第二次请求。
+    initial_resp: Option<reqwest::Response>,
     /// 阶段一 #4：服务器声明的 sha-256 摘要（Digest/Content-Digest/Repr-Digest）。
     /// 仅当服务器明确给出且可解析时有值；HTTP 普遍没有，故多数情况为 None。
     integrity: Option<crate::verify::IntegrityExpectation>,
@@ -47,6 +51,11 @@ pub(crate) fn build_client(
         .user_agent(entry.user_agent.clone())
         .connect_timeout(Duration::from_secs(20))
         .pool_max_idle_per_host(24)
+        // 下载器必须保存服务器原始字节流，绝不静默解压 Content-Encoding: gzip/br/deflate
+        // （否则 .gz/.tar.gz/.mbox 等文件会被透明改写，导致内容与原文件不一致或长度错位）。
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
         .dns_resolver(crate::dns::shared_resolver());
     if let Some(proxy) = proxy.filter(|p| !p.trim().is_empty()) {
         // 显式代理优先级最高；reqwest 在显式 .proxy() 后不再用系统代理。
@@ -85,6 +94,7 @@ async fn probe(
     // 原来 probe 只发一次，网络抖动或临时 5xx 就把整个任务判失败，
     // 而分段下载本身有重试。这里补齐探测阶段的临时错误重试，规则与
     // segment_loop 一致：网络错误/超时/5xx 重试，4xx 等确定性错误直接返回。
+    let original_url = entry.current_url();
     let mut last_error: Option<EngineError> = None;
     for attempt in 0..=RETRIES {
         if token.is_cancelled() {
@@ -96,8 +106,8 @@ async fn probe(
                 _ = tokio::time::sleep(Duration::from_millis(500 * (1u64 << attempt))) => {}
             }
         }
-        let req = apply_headers(client.get(entry.current_url()), entry).header(RANGE, "bytes=0-0");
-        let resp = tokio::select! {
+        let req = apply_headers(client.get(&original_url), entry).header(RANGE, "bytes=0-0");
+        let mut resp = tokio::select! {
             _ = token.cancelled() => return Err(EngineError::Paused),
             r = tokio::time::timeout(Duration::from_secs(25), req.send()) => match r {
                 Err(_) => {
@@ -112,6 +122,33 @@ async fn probe(
             }
         };
 
+        // 部分导出接口或 0 字节文件会拒绝 Range: bytes=0-0（返回 416/400/405/501），
+        // 降级为不带 Range 的普通 GET 再试一次；若成功直接复用该响应流，不再发第二次请求。
+        if matches!(
+            resp.status(),
+            StatusCode::RANGE_NOT_SATISFIABLE
+                | StatusCode::BAD_REQUEST
+                | StatusCode::METHOD_NOT_ALLOWED
+                | StatusCode::NOT_IMPLEMENTED
+        ) {
+            drop(resp);
+            let plain_req = apply_headers(client.get(&original_url), entry);
+            resp = tokio::select! {
+                _ = token.cancelled() => return Err(EngineError::Paused),
+                r = tokio::time::timeout(Duration::from_secs(25), plain_req.send()) => match r {
+                    Err(_) => {
+                        last_error = Some(EngineError::message("连接超时，请检查网络或代理"));
+                        continue;
+                    }
+                    Ok(Err(e)) => {
+                        last_error = Some(EngineError::Http(e));
+                        continue;
+                    }
+                    Ok(Ok(r)) => r,
+                }
+            };
+        }
+
         let status = resp.status();
         if status.is_server_error() {
             last_error = Some(EngineError::message(format!(
@@ -120,29 +157,17 @@ async fn probe(
             )));
             continue;
         }
-        if !status.is_success() && status != StatusCode::RANGE_NOT_SATISFIABLE {
+        if !status.is_success() {
             return Err(EngineError::message(format!(
                 "服务器返回 HTTP {}，无法下载",
                 status.as_u16()
             )));
         }
-        if status == StatusCode::RANGE_NOT_SATISFIABLE {
-            return Err(EngineError::message(
-                "服务器拒绝 Range 请求（文件可能为空或链接已失效）",
-            ));
-        }
 
         let headers = resp.headers().clone();
-        // A3 启动优化：Range 探测（bytes=0-0）的响应体只有 1 字节，消费掉它，
-        // 让这条刚建好的连接回到 keep-alive 池，首个分段可直接复用，
-        // 省掉一次 TCP/TLS 握手（弱网/HTTPS 下可感知）。
-        // 服务器忽略 Range 返回整文件（status=200）时不消费，避免把整文件读进内存；
-        // 那种场景 ranges=false 走单连接，本就无握手可省。
-        if status == StatusCode::PARTIAL_CONTENT {
-            let _ = tokio::time::timeout(Duration::from_secs(5), resp.bytes()).await;
-        } else {
-            drop(resp);
-        }
+        let final_url_parsed = resp.url().clone();
+        let final_url = final_url_parsed.to_string();
+        let has_attachment = util::has_attachment_disposition(&headers);
 
         let total = util::total_from_content_range(&headers)
             .or_else(|| {
@@ -160,10 +185,36 @@ async fn probe(
                 .map(|v| v.to_ascii_lowercase().contains("bytes"))
                 .unwrap_or(true);
 
+        // A3 启动优化：Range 探测（bytes=0-0）的响应体只有 1 字节，消费掉它，
+        // 让这条刚建好的连接回到 keep-alive 池，首个分段可直接复用，
+        // 省掉一次 TCP/TLS 握手（弱网/HTTPS 下可感知）。
+        // 若服务器忽略 Range 直接返回整文件（status=200 且不可分段），直接保留 resp
+        // 交给单流下载复用，避免丢弃后再发第二次 GET 把一次性下载链接消耗掉。
+        let initial_resp = if status == StatusCode::PARTIAL_CONTENT {
+            let _ = tokio::time::timeout(Duration::from_secs(5), resp.bytes()).await;
+            None
+        } else if !ranges {
+            Some(resp)
+        } else {
+            drop(resp);
+            None
+        };
+
+        let filename = util::filename_from_headers(&headers).or_else(|| {
+            if final_url != original_url {
+                util::filename_from_url(&final_url_parsed)
+            } else {
+                None
+            }
+        });
+
         return Ok(Probe {
             total,
             ranges,
-            filename: util::filename_from_headers(&headers),
+            filename,
+            final_url,
+            has_attachment,
+            initial_resp,
             etag: strong_etag(&headers).map(str::to_owned),
             // 阶段一 #4：仅在服务器明确给出可解析的 sha-256 时期望校验；
             // 解析失败一律当 None，绝不臆造校验导致误判。
@@ -178,6 +229,7 @@ async fn probe(
 }
 
 /// 把单个分段交给一条新连接。原段与 A2 分流出的新段共用此入口。
+#[allow(clippy::too_many_arguments)]
 fn spawn_segment(
     set: &mut JoinSet<Result<Option<util::SegmentDigest>, EngineError>>,
     seg: &SegmentView,
@@ -187,6 +239,8 @@ fn spawn_segment(
     file: &Arc<std::fs::File>,
     token: &CancellationToken,
     etag: Option<&str>,
+    download_url: &str,
+    target_filename: &str,
 ) {
     let seg = seg.clone();
     let client = client.clone();
@@ -196,8 +250,22 @@ fn spawn_segment(
     let global = engine.global_limit();
     let engine = engine.clone();
     let etag = etag.map(str::to_owned);
+    let download_url = download_url.to_owned();
+    let target_filename = target_filename.to_owned();
     set.spawn(async move {
-        segment_loop(engine, entry, seg, client, file, token, global, etag).await
+        segment_loop(
+            engine,
+            entry,
+            seg,
+            client,
+            file,
+            token,
+            global,
+            etag,
+            download_url,
+            target_filename,
+        )
+        .await
     });
 }
 
@@ -210,6 +278,7 @@ const OVERLAP_BYTES: u64 = 64 * 1024;
 async fn overlap_confirms_resume(
     client: &Client,
     entry: &TaskEntry,
+    download_url: &str,
     part: &Path,
     token: &CancellationToken,
     total: u64,
@@ -244,7 +313,7 @@ async fn overlap_confirms_resume(
     }
 
     // 向服务器请求同一区间的字节。
-    let req = apply_headers(client.get(entry.current_url()), entry).header(RANGE, format!("bytes={start}-{end}"));
+    let req = apply_headers(client.get(download_url), entry).header(RANGE, format!("bytes={start}-{end}"));
     let resp = tokio::select! {
         _ = token.cancelled() => return Err(EngineError::Paused),
         r = tokio::time::timeout(Duration::from_secs(20), req.send()) => match r {
@@ -277,7 +346,8 @@ pub async fn run(
 ) -> Result<(), EngineError> {
     let options = engine.options();
     let client = build_client(entry, &options)?;
-    let probe = probe(&client, entry, &token).await?;
+    let mut probe = probe(&client, entry, &token).await?;
+    let download_url = probe.final_url.clone();
 
     let (stored_total, conns, stored_path, stored_etag) = {
         let view = entry.view.lock().await;
@@ -320,8 +390,16 @@ pub async fn run(
         crate::verify::ResumeDecision::Strict => true,
         crate::verify::ResumeDecision::Restart => false,
         crate::verify::ResumeDecision::Probe => {
-            match overlap_confirms_resume(&client, entry, &probe_part, &token, total, prev_bytes)
-                .await
+            match overlap_confirms_resume(
+                &client,
+                entry,
+                &download_url,
+                &probe_part,
+                &token,
+                total,
+                prev_bytes,
+            )
+            .await
             {
                 Ok(true) => true,
                 Ok(false) => {
@@ -356,15 +434,59 @@ pub async fn run(
                 && (!util::looks_generic(name) || util::looks_generic(&current));
             if trusted && name != &current {
                 let dir = save_path.parent().unwrap_or(Path::new("."));
-                let candidate = util::unique_path(dir, name);
+                let candidate = engine.claim_unique_path(dir, name, Some(&save_path));
                 if candidate != save_path {
-                    engine.release_reserved(&stored_path.to_string_lossy());
-                    engine.reserve_path(&candidate);
                     save_path = candidate;
                     renamed = true;
                 }
             }
         }
+        // 若文件名仍缺扩展名或仅带接口脚本后缀（如 .php/.do/.aspx），而响应头明确给出了
+        // 可靠的文件 MIME（如 application/mbox / application/zip），补全真实后缀避免识别失败。
+        if entry.options.filename.is_none() || entry.options.prefer_header_filename {
+            let current = save_path
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let missing_ext = Path::new(&current).extension().is_none();
+            let script_ext = util::is_script_endpoint_ext(&current);
+            if missing_ext || script_ext {
+                if let Some(ext) = probe.mime.as_deref().and_then(util::extension_from_mime) {
+                    let next_name = if script_ext {
+                        let stem = Path::new(&current)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "download".to_string());
+                        format!("{stem}.{ext}")
+                    } else {
+                        format!("{current}.{ext}")
+                    };
+                    let dir = save_path.parent().unwrap_or(Path::new("."));
+                    let candidate = engine.claim_unique_path(dir, &next_name, Some(&save_path));
+                    if candidate != save_path {
+                        save_path = candidate;
+                        renamed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let target_filename = save_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    // 护栏 A：响应头明确返回网页（text/html / xhtml）且非 attachment 附件，而目标是非网页文件
+    // （如 .mbox / .zip / .exe / .pdf 等）→ 常见于需登录、防盗链或人机验证，立即拦截不落盘假文件。
+    if !util::filename_is_web_page(&target_filename)
+        && util::is_html_mime(probe.mime.as_deref())
+        && !probe.has_attachment
+    {
+        drop(probe.initial_resp.take());
+        return Err(EngineError::message(format!(
+            "服务器返回的是网页（HTML）而非目标源文件（{target_filename}），可能是链接需要浏览器登录态、防盗链或已失效，请直接在浏览器中下载"
+        )));
     }
 
     // P0-2 修复：续传必须以磁盘上的 part 为准，且必须在「规划分段」之前判定。
@@ -391,7 +513,7 @@ pub async fn run(
         // 阶段一 #5：再受"该主机历史承压能力"约束。无失败记录时原样返回，行为不变；
         // 只有该主机出现过 429/5xx 才会收敛，避免高并发被服务器封禁。
         let effective = engine
-            .suggest_connections(&entry.current_url(), effective as usize)
+            .suggest_connections(&download_url, effective as usize)
             .clamp(1, u8::MAX as usize) as u8;
         segments = util::plan_segments(total, effective)
             .into_iter()
@@ -481,15 +603,27 @@ pub async fn run(
     engine.emit_task(entry).await;
 
     if !resumable {
-        let (position, digest) = sequential_stream(
+        let stream_res = sequential_stream(
             engine,
             entry,
             &client,
             &file,
             token.clone(),
             total,
+            probe.initial_resp.take(),
+            &target_filename,
         )
-        .await?;
+        .await;
+        let (position, digest) = match stream_res {
+            Ok(ok) => ok,
+            Err(err) => {
+                if entry.downloaded.load(Ordering::Relaxed) == 0 {
+                    drop(file);
+                    tokio::fs::remove_file(&part_path).await.ok();
+                }
+                return Err(err);
+            }
+        };
         {
             let mut view = entry.view.lock().await;
             view.verifying = true;
@@ -536,6 +670,8 @@ pub async fn run(
             &file,
             &token,
             probe.etag.as_deref(),
+            &download_url,
+            &target_filename,
         );
     }
 
@@ -584,7 +720,7 @@ pub async fn run(
                         ));
                         spawn_segment(
                             &mut set, &new_seg, engine, entry, &client, &file, &token,
-                            probe.etag.as_deref(),
+                            probe.etag.as_deref(), &download_url, &target_filename,
                         );
                     }
                 }
@@ -600,7 +736,7 @@ pub async fn run(
                     ));
                     spawn_segment(
                         &mut set, &new_seg, engine, entry, &client, &file, &token,
-                        probe.etag.as_deref(),
+                        probe.etag.as_deref(), &download_url, &target_filename,
                     );
                 }
             }
@@ -611,6 +747,10 @@ pub async fn run(
         return Err(EngineError::Paused);
     }
     if let Some(err) = first_error {
+        if entry.downloaded.load(Ordering::Relaxed) == 0 {
+            drop(file);
+            tokio::fs::remove_file(&part_path).await.ok();
+        }
         return Err(err);
     }
 
@@ -640,6 +780,7 @@ pub async fn run(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn segment_loop(
     engine: Arc<Engine>,
     entry: Arc<TaskEntry>,
@@ -649,6 +790,8 @@ async fn segment_loop(
     token: CancellationToken,
     global: Arc<RateLimiter>,
     etag: Option<String>,
+    entry_url: String,
+    target_filename: String,
 ) -> Result<Option<util::SegmentDigest>, EngineError> {
     let index = seg.index;
     let start = seg.start;
@@ -667,8 +810,8 @@ async fn segment_loop(
     let clock = std::time::Instant::now();
     // 换线不消耗 RETRIES（错误重试预算）：换线是主动优化，不是失败。
     let mut attempts_left = RETRIES;
+    let check_html_body = util::expects_non_html_source(&target_filename);
 
-    let entry_url = entry.current_url();
     loop {
         last_error = None;
         // A2：每轮读回共享边界。若本段已被分流，end 会被收缩到切点，
@@ -763,6 +906,15 @@ async fn segment_loop(
                                 Some(Err(e)) => last_error = Some(EngineError::Http(e)),
                                 Some(Ok(chunk)) => {
                                     if !chunk.is_empty() {
+                                        // 护栏 B：偏移 0 首块若明显是 HTML 网页而非目标源文件，直接中止不落盘。
+                                        if pos == 0
+                                            && check_html_body
+                                            && util::looks_like_html_document(&chunk)
+                                        {
+                                            return Err(EngineError::message(format!(
+                                                "下载内容实际为 HTML 网页而非源文件（{target_filename}），常见于需要浏览器登录态、人机验证或链接已过期，请改用浏览器直接下载"
+                                            )));
+                                        }
                                         // 实时同步被动态再平衡收缩后的共享边界 end，杜绝与新分流连接重叠下载
                                         // 导致的流量翻倍与 downloaded 计数膨胀（如 730 MB / 290 MB）。
                                         {
@@ -899,6 +1051,7 @@ fn apply_dynamic_split(
     Some((new_seg, plan.target))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn sequential_stream(
     engine: &Arc<Engine>,
     entry: &Arc<TaskEntry>,
@@ -906,6 +1059,8 @@ async fn sequential_stream(
     file: &Arc<std::fs::File>,
     token: CancellationToken,
     known_total: u64,
+    mut initial_resp: Option<reqwest::Response>,
+    target_filename: &str,
 ) -> Result<(u64, util::SegmentDigest), EngineError> {
     let mut position = 0u64;
     let mut attempt = 0usize;
@@ -913,30 +1068,35 @@ async fn sequential_stream(
     // 不可续传的单流同样增量算摘要：写盘字节与网络字节用同一批数据。
     // 每次 restart 会把文件截断、position 归零，摘要也要一起重来。
     let mut sink = util::DigestSink::new();
+    let check_html_body = util::expects_non_html_source(target_filename);
 
     loop {
         if token.is_cancelled() {
             return Err(EngineError::Paused);
         }
-        let req = apply_headers(client.get(entry.current_url()), entry);
-        let resp = tokio::select! {
-            _ = token.cancelled() => return Err(EngineError::Paused),
-            r = tokio::time::timeout(Duration::from_secs(30), req.send()) => match r {
-                Err(_) => {
-                    if attempt >= RETRIES { return Err(EngineError::message("连接超时")); }
-                    attempt += 1;
-                    restart_stream(entry, file, &mut position, &mut sink)?;
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
+        let resp = if let Some(resp) = initial_resp.take() {
+            resp
+        } else {
+            let req = apply_headers(client.get(entry.current_url()), entry);
+            tokio::select! {
+                _ = token.cancelled() => return Err(EngineError::Paused),
+                r = tokio::time::timeout(Duration::from_secs(30), req.send()) => match r {
+                    Err(_) => {
+                        if attempt >= RETRIES { return Err(EngineError::message("连接超时")); }
+                        attempt += 1;
+                        restart_stream(entry, file, &mut position, &mut sink)?;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                    Ok(Err(e)) => {
+                        if attempt >= RETRIES { return Err(EngineError::Http(e)); }
+                        attempt += 1;
+                        restart_stream(entry, file, &mut position, &mut sink)?;
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        continue;
+                    }
+                    Ok(Ok(r)) => r,
                 }
-                Ok(Err(e)) => {
-                    if attempt >= RETRIES { return Err(EngineError::Http(e)); }
-                    attempt += 1;
-                    restart_stream(entry, file, &mut position, &mut sink)?;
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                }
-                Ok(Ok(r)) => r,
             }
         };
         if !resp.status().is_success() {
@@ -975,6 +1135,15 @@ async fn sequential_stream(
                 Some(Ok(chunk)) => {
                     if chunk.is_empty() {
                         continue;
+                    }
+                    // 护栏 B：偏移 0 首块若明显是 HTML 网页而非目标源文件，立即中止不落盘。
+                    if position == 0
+                        && check_html_body
+                        && util::looks_like_html_document(&chunk)
+                    {
+                        return Err(EngineError::message(format!(
+                            "下载内容实际为 HTML 网页而非源文件（{target_filename}），常见于需要浏览器登录态、人机验证或链接已过期，请改用浏览器直接下载"
+                        )));
                     }
                     let len = chunk.len() as u64;
                     entry.limiter.acquire(len).await;
@@ -1125,6 +1294,9 @@ pub async fn probe_url(
         .user_agent(options.user_agent.clone())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(12))
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
         .dns_resolver(crate::dns::shared_resolver());
     if let Some(p) = options.proxy.as_deref().filter(|s| !s.trim().is_empty()) {
         builder = builder.proxy(reqwest::Proxy::all(p.trim())?);
